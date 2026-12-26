@@ -18,6 +18,7 @@
 | # | 目录 | 名称 | 来源灵感 | 状态 | 在线试玩 |
 |---|---|---|---|---|---|
 | 01 | `games/01-three-lane-defense/` | 三栏守关（Three-Lane Defense） | `@mobcontrolgame` 广告视频（三栏增援/守怪/倍增门/二选一破箱） | 可玩 M3（含倍增门双模式与全量抛光） | [直达](https://hentilix.pages.dev/games/01-three-lane-defense/) |
+| 02 | `games/02-spin-critter-defense/` | 旋刃宠防线（Spin Critter Defense） | 双轨旋转宠物塔防广告（咽喉双收/打蛋采晶/4+4变异稳健进化） | 可玩（3大固定关卡·Boss·星级存档） | [直达](https://hentilix.pages.dev/games/02-spin-critter-defense/) |
 
 ## 快速启动 Game #01
 

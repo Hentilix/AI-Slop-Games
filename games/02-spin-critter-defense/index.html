@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN" data-pagefind-ignore="all">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>旋刃宠防线 · Spin Critter Defense — AI Slop Games #02</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <div id="game-shell">
+        <!-- Top HUD -->
+        <header id="hud-top" class="hud-top hidden">
+          <div class="hud-left">
+            <div class="hud-pill level-pill">
+              <span id="hud-level-name" class="pill-title">雪松双轨镇</span>
+              <span id="hud-wave" class="pill-sub">W 1/8</span>
+            </div>
+            <div class="hud-pill hp-pill">
+              <span class="pill-icon">🥕</span>
+              <span id="hud-hp" class="pill-val">20/20</span>
+            </div>
+            <div class="hud-pill crystal-pill">
+              <span class="pill-icon">💎</span>
+              <span id="hud-crystals" class="pill-val">45</span>
+            </div>
+          </div>
+          <div class="hud-right">
+            <button id="btn-pause" class="icon-btn" type="button" title="暂停/继续" aria-label="暂停/继续">⏸</button>
+            <button id="btn-mute" class="icon-btn" type="button" title="音效开关" aria-label="音效开关">🔊</button>
+            <button id="btn-levels" class="icon-btn" type="button" title="选择关卡" aria-label="选择关卡">☰</button>
+          </div>
+        </header>
+
+        <!-- SVG Stage -->
+        <main class="stage-wrap">
+          <svg id="game-svg" class="game-svg" aria-label="旋刃宠防线战场"></svg>
+          <div id="aim-banner" class="aim-banner hidden">☄ 点击战场任意位置释放陨石（再次点击取消）</div>
+        </main>
+
+        <!-- Bottom Action Dock -->
+        <footer id="hud-dock" class="hud-dock hidden">
+          <div class="dock-row">
+            <button id="btn-summon" class="action-btn btn-summon" type="button">
+              <span class="btn-main">🥚 召唤葱猫</span>
+              <span id="cost-summon" class="btn-meta">💎 15</span>
+            </button>
+            <button id="btn-upg-atk" class="action-btn btn-upg" type="button">
+              <span id="label-upg-atk" class="btn-main">⚔ 攻击 Lv0</span>
+              <span id="cost-upg-atk" class="btn-meta">💎 25</span>
+            </button>
+            <button id="btn-upg-rot" class="action-btn btn-upg" type="button">
+              <span id="label-upg-rot" class="btn-main">🌀 转速 Lv0</span>
+              <span id="cost-upg-rot" class="btn-meta">💎 25</span>
+            </button>
+          </div>
+          <div class="dock-row">
+            <button id="btn-skill-meteor" class="action-btn btn-skill" type="button">
+              <span class="btn-main">☄ 陨石</span>
+              <span id="meta-skill-meteor" class="btn-meta">💎 35</span>
+            </button>
+            <button id="btn-skill-freeze" class="action-btn btn-skill" type="button">
+              <span class="btn-main">❄ 寒霜</span>
+              <span id="meta-skill-freeze" class="btn-meta">💎 30</span>
+            </button>
+            <button id="btn-skill-belt" class="action-btn btn-skill" type="button">
+              <span class="btn-main">⛔ 急停</span>
+              <span id="meta-skill-belt" class="btn-meta">💎 25</span>
+            </button>
+          </div>
+        </footer>
+
+        <!-- Level Select Overlay -->
+        <div id="menu-overlay" class="overlay">
+          <div class="modal-card menu-card">
+            <div class="eyebrow">AI SLOP GAMES #02</div>
+            <h1>旋刃宠防线</h1>
+            <p class="subtitle">
+              双轨咽喉一宠双收！旋转武器切碎怪潮、打爆蛋与蓝水晶；<br />
+              拖拽换位或<strong>同阶合成</strong>，4阶+4阶解锁<strong>变异 / 稳健</strong>终极抉择！
+            </p>
+            <div id="level-grid" class="level-grid"></div>
+            <div class="controls-tip">触屏/鼠标拖拽宠物换位或合成 · 键鼠按 P 暂停</div>
+          </div>
+        </div>
+
+        <!-- Pause Overlay -->
+        <div id="pause-overlay" class="overlay hidden">
+          <div class="modal-card compact-card">
+            <div class="eyebrow">PAUSED</div>
+            <h2>战斗已暂停</h2>
+            <p class="subtitle">双轨、旋刃与技能冷却已完全冻结。</p>
+            <div class="modal-actions">
+              <button id="btn-resume" class="primary-btn" type="button">继续守卫</button>
+              <button id="btn-pause-restart" class="secondary-btn" type="button">重开本关</button>
+              <button id="btn-pause-menu" class="ghost-btn" type="button">返回选关</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- High-Tier Evolution Modal (Left = Mutation, Right = Safe) -->
+        <div id="evolve-overlay" class="overlay hidden">
+          <div class="modal-card evolve-card">
+            <div class="eyebrow">HIGH-TIER EVOLUTION</div>
+            <h2 id="evolve-title">4阶 + 4阶 终极进化</h2>
+            <p class="subtitle">战斗已暂停，选择本次进化路线（仅生效一次）：</p>
+            <div class="evolve-choices">
+              <button id="btn-evolve-mutation" class="evolve-btn evolve-mutation" type="button">
+                <span class="evo-badge">🔥 变异进化</span>
+                <strong class="evo-name">陨炎暴龙</strong>
+                <span id="evo-chance" class="evo-chance">成功率 75%</span>
+                <span class="evo-desc">成功：下一阶 + <strong>1.5× 攻击力</strong><br />失败：降为上一阶并返还 15💎</span>
+              </button>
+              <button id="btn-evolve-safe" class="evolve-btn evolve-safe" type="button">
+                <span class="evo-badge">🌿 稳健进化</span>
+                <strong class="evo-name">翡翠巨灵</strong>
+                <span class="evo-chance">100% 必成</span>
+                <span class="evo-desc">稳步晋升下一阶标准战力<br />零风险稳定扩展旋刃阵型</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Victory / Defeat Overlay -->
+        <div id="result-overlay" class="overlay hidden">
+          <div class="modal-card compact-card">
+            <div id="result-eyebrow" class="eyebrow">STAGE CLEAR</div>
+            <h2 id="result-title">守卫成功！</h2>
+            <div id="result-stars" class="result-stars">★★★</div>
+            <p id="result-desc" class="subtitle"></p>
+            <div id="result-stats" class="result-stats"></div>
+            <div class="modal-actions">
+              <button id="btn-next-level" class="primary-btn" type="button">挑战下一关 →</button>
+              <button id="btn-result-replay" class="secondary-btn" type="button">再玩本关</button>
+              <button id="btn-result-menu" class="ghost-btn" type="button">选择关卡</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

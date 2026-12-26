@@ -14,6 +14,19 @@
       "controls": "触屏单指滑动 / 鼠标移动 / A·D 方向键 · P 暂停",
       "source": "灵感源自信息流三栏守关广告，去除虚假宣传与强制战败",
       "repo": "https://github.com/Hentilix/AI-Slop-Games/tree/main/games/01-three-lane-defense"
+    },
+    {
+      "id": "02-spin-critter-defense",
+      "number": "02",
+      "title": "旋刃宠防线",
+      "subtitle": "Spin Critter Defense",
+      "status": "可玩 · 3关",
+      "updated": "2026.12",
+      "stack": "SVG · TypeScript · Web Audio",
+      "description": "双轨咽喉一宠双收！旋转近战宠同步切碎怪潮并打爆输送带上的宠物蛋与蓝水晶；支持拖拽换位、同阶合成、4+4 稳健/变异进化抉择与陨石·寒霜·急停三技能，挑战三大固定关卡与关底 Boss。",
+      "controls": "触屏/鼠标拖拽换位或合成 · 点击释放支援技能 · P 暂停",
+      "source": "灵感源自信息流双轨旋转宠物塔防广告，去除虚假宣传与强制战败",
+      "repo": "https://github.com/Hentilix/AI-Slop-Games/tree/main/games/02-spin-critter-defense"
     }
   ]
 }
