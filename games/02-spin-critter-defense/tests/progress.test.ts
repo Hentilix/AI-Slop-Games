@@ -300,7 +300,9 @@ describe('SoundSynth browser boundary safety', () => {
       expect(() => synth2.unlock()).not.toThrow();
       await Promise.resolve();
       expect(() =>
-        synth2.consumeEvents([{ type: 'bladeHit', targetKind: 'enemy', targetId: 1, x: 0, y: 0, damage: 10, petTier: 1 }]),
+        synth2.consumeEvents([
+          { type: 'bladeHit', targetKind: 'enemy', targetId: 1, x: 0, y: 0, damage: 10, petTier: 1, isCrit: false },
+        ]),
       ).not.toThrow();
     } finally {
       if (originalAudioContext) {

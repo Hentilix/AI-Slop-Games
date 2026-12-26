@@ -58,7 +58,7 @@ export class SoundSynth {
     for (const ev of events) {
       switch (ev.type) {
         case 'bladeHit':
-          this.playBladeHit(ev.petTier, ev.targetKind === 'resource');
+          this.playBladeHit(ev.petTier, ev.targetKind === 'egg', ev.isCrit);
           break;
         case 'enemyKilled':
           this.playEnemyKill(ev.kind === 'boss');
@@ -66,8 +66,8 @@ export class SoundSynth {
         case 'eggHatched':
           this.playChime([523.25, 659.25, 783.99, 1046.5], 0.045, 'triangle', 0.08);
           break;
-        case 'crystalBroken':
-          this.playChime([880, 1174.66, 1567.98], 0.035, 'sine', 0.075);
+        case 'eggMissed':
+          this.playTone(260, 140, 0.1, 'triangle', 0.05);
           break;
         case 'petMerged':
           this.playChime([392, 523.25, 659.25, 783.99], 0.04, 'triangle', 0.09);
@@ -82,17 +82,28 @@ export class SoundSynth {
             this.playChime([523.25, 659.25, 783.99, 1046.5, 1318.5], 0.05, 'triangle', 0.1);
           }
           break;
-        case 'upgraded':
-        case 'petSummoned':
-          this.playChime([440, 587.33], 0.04, 'sine', 0.07);
+        case 'petEnhanced':
+          if (ev.success) {
+            this.playChime(
+              ev.mutated ? [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98] : [440, 554.37, 659.25, 880],
+              0.042,
+              'triangle',
+              ev.mutated ? 0.1 : 0.085,
+            );
+          } else {
+            this.playTone(210, 118, 0.15, 'sawtooth', 0.065);
+          }
           break;
         case 'skillCast':
           if (ev.skill === 'meteor') {
             this.playBoom();
-          } else if (ev.skill === 'freeze') {
-            this.playChime([1318.5, 1046.5, 1567.98], 0.04, 'sine', 0.08);
+          } else if (ev.skill === 'slow') {
+            this.playChime([1318.5, 987.77, 783.99], 0.048, 'sine', 0.08);
+          } else if (ev.skill === 'knockback') {
+            this.playTone(190, 58, 0.2, 'square', 0.09);
           } else {
-            this.playChime([280, 210], 0.06, 'square', 0.06);
+            // Frenzy war-horn chord fanfare
+            this.playChime([329.63, 440, 554.37, 659.25, 880], 0.036, 'sawtooth', 0.08);
           }
           break;
         case 'baseHit':
@@ -111,13 +122,18 @@ export class SoundSynth {
     }
   }
 
-  private playBladeHit(tier: number, isResource: boolean): void {
+  private playBladeHit(tier: number, isEgg: boolean, isCrit: boolean): void {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
-    if (now - this.lastHitAt < 0.065) return;
+    if (!isCrit && now - this.lastHitAt < 0.065) return;
     this.lastHitAt = now;
 
-    const base = isResource ? 540 + tier * 40 : 320 + tier * 35;
+    const base = isEgg ? 540 + tier * 40 : 320 + tier * 35;
+    if (isCrit) {
+      // Crisp metallic two-note chime on critical hits
+      this.playChime([base * 1.45, base * 1.95], 0.028, 'triangle', 0.08);
+      return;
+    }
     this.playTone(base, base * 0.55, 0.05, tier >= 4 ? 'triangle' : 'sine', 0.05);
   }
 

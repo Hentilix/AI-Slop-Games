@@ -1,0 +1,6 @@
+# Working raw/whitebox/overlay assets (never commit)
+scripts/work/
+
+# Python bytecode caches
+__pycache__/
+*.pyc

@@ -22,10 +22,10 @@
       "subtitle": "Spin Critter Defense",
       "status": "可玩 · 3关",
       "updated": "2026.12",
-      "stack": "SVG · TypeScript · Web Audio",
-      "description": "双轨咽喉一宠双收！旋转近战宠同步切碎怪潮并打爆输送带上的宠物蛋与蓝水晶；支持拖拽换位、同阶合成、4+4 稳健/变异进化抉择与陨石·寒霜·急停三技能，挑战三大固定关卡与关底 Boss。",
-      "controls": "触屏/鼠标拖拽换位或合成 · 点击释放支援技能 · P 暂停",
-      "source": "灵感源自信息流双轨旋转宠物塔防广告，去除虚假宣传与强制战败",
+      "stack": "Canvas 2D · TypeScript · Web Audio",
+      "description": "手绘奇幻单轨旋刃塔防！旋转武器切碎怪潮掉钻、打爆沿途宠物蛋孵化参战；拖拽换位合成升阶，4 阶解锁单塔符文随机强化与 4+4 变异/稳健进化，搭配击退·减速·陨石·战吼四技能挑战三大关卡与关底 Boss。",
+      "controls": "点选宠物查看/强化 · 拖拽换位或合成 · 点击释放四技能 · P 暂停",
+      "source": "灵感源自信息流旋转宠物塔防广告，去除虚假宣传与强制战败",
       "repo": "https://github.com/Hentilix/AI-Slop-Games/tree/main/games/02-spin-critter-defense"
     }
   ]

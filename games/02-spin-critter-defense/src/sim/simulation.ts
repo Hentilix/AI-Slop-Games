@@ -1,26 +1,32 @@
 import {
-  ATTACK_UPGRADE_BONUS,
-  BASE_SUMMON_COST,
+  BASE_CRIT_CHANCE,
+  BENCH_Y,
   BLADE_HALF_WIDTH,
   BLADE_INNER_RADIUS,
-  CRYSTAL_LARGE_CHANCE,
-  CRYSTAL_LARGE_HP,
-  CRYSTAL_LARGE_VALUE,
-  CRYSTAL_SMALL_HP,
-  CRYSTAL_SMALL_VALUE,
-  EGG_BASE_HP,
-  EGG_SPAWN_CHANCE,
+  createEmptyEnhancements,
+  EGG_RADIUS,
+  ENHANCE_AFFIX_STATS,
+  ENHANCE_MUTATION_CHANCE,
+  ENHANCE_MUTATION_RANGES,
+  ENHANCE_NORMAL_RANGES,
+  FRENZY_DURATION_TICKS,
+  getEnhanceCost,
+  getEnhanceSuccessRate,
   getMutationChance,
+  getPetEffectiveStats,
   getPetTierSpec,
-  getSummonCost,
-  getUpgradeCost,
   HIT_FLASH_DURATION,
   isMutationSuccess,
+  KNOCKBACK_DISTANCE,
   MAP_HEIGHT,
+  MAX_CRIT_CHANCE,
+  MAX_ENHANCE_PER_TIER,
   MUTATION_ATTACK_MULTIPLIER,
-  ROTATION_UPGRADE_BONUS,
+  MUTATION_FAIL_REFUND,
   SIM_DT,
   SKILL_SPECS,
+  SLOW_DURATION_TICKS,
+  SLOW_SPEED_FACTOR,
   VIEWBOX_WIDTH,
 } from '../config/constants.ts';
 import { getLevelConfig } from '../config/levels.ts';
@@ -29,20 +35,39 @@ import type {
   Command,
   Enemy,
   EnemySpec,
+  EnhanceAffix,
+  EnhanceAffixStat,
   GameEvent,
   GameState,
   LevelConfig,
   LevelId,
   Pet,
+  PetEgg,
+  PetEnhancements,
   Point,
-  ResourceItem,
+  Skill,
 } from './types.ts';
 
 const TWO_PI = Math.PI * 2;
 const ANGLE_EPS = 1e-9;
+const MAX_CRIT_BONUS = Number((MAX_CRIT_CHANCE - BASE_CRIT_CHANCE).toFixed(4));
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
+}
+
+function round4(v: number): number {
+  return Number(v.toFixed(4));
+}
+
+function mergeEnhancements(a: PetEnhancements, b: PetEnhancements): PetEnhancements {
+  return {
+    attackBonus: round4(a.attackBonus + b.attackBonus),
+    speedBonus: round4(a.speedBonus + b.speedBonus),
+    critChanceBonus: Math.min(MAX_CRIT_BONUS, round4(a.critChanceBonus + b.critChanceBonus)),
+    critMultiplierBonus: round4(a.critMultiplierBonus + b.critMultiplierBonus),
+    totalSuccesses: a.totalSuccesses + b.totalSuccesses,
+  };
 }
 
 /**
@@ -133,13 +158,12 @@ export class GameSimulation {
   private readonly level: LevelConfig;
   private readonly rng: SeededRng;
   private readonly enemyPoly: PolylineData;
-  private readonly beltPolys: PolylineData[];
   private readonly _state: GameState;
   private events: GameEvent[] = [];
 
   private nextPetId = 1;
   private nextEnemyId = 1;
-  private nextResourceId = 1;
+  private nextEggId = 1;
 
   // Per-pet blade crossing memory: key = `${bladeIndex}:${targetKind}:${targetId}` -> last unwrapped crossing angle
   private readonly bladeHitMemory = new Map<number, Map<string, number>>();
@@ -151,31 +175,37 @@ export class GameSimulation {
   private waitingForNextWave = false;
   private allWavesCompletedSpawning = false;
 
-  // Integer-tick timers for zero floating-point drift on fixed SIM_DT steps
-  private readonly cooldownTicks = { meteor: 0, freeze: 0, beltStop: 0 };
-  private freezeTicks = 0;
-  private beltStopTicks = 0;
-
-  // Belt spawner internal state
-  private beltSpawnTimer = 1.1;
-  private nextBeltCursor = 0;
-  private beltItemsSpawned = 0;
+  // Strictly integer-tick timers for zero floating-point drift on fixed SIM_DT steps
+  private readonly cooldownTicks: Record<Skill, number> = {
+    knockback: 0,
+    slow: 0,
+    meteor: 0,
+    frenzy: 0,
+  };
+  private slowTicks = 0;
+  private frenzyTicks = 0;
+  private eggSpawnTicks: number;
 
   constructor(levelId: LevelId, seed: number) {
     this.level = getLevelConfig(levelId);
     this.rng = new SeededRng(seed);
     this.enemyPoly = buildPolyline(this.level.enemyPath);
-    this.beltPolys = this.level.belts.map((belt) => buildPolyline(belt));
+    this.eggSpawnTicks = this.level.eggFirstSpawnTicks;
 
-    const initialPet: Pet = {
-      id: this.nextPetId++,
-      tier: 1,
-      slotId: this.level.initialSlotIndex,
-      angle: 0,
-      attackMultiplier: 1,
-      variant: 'normal',
-    };
-    this.bladeHitMemory.set(initialPet.id, new Map());
+    const initialPets: Pet[] = this.level.initialSlots.map((slotId) => {
+      const pet: Pet = {
+        id: this.nextPetId++,
+        tier: 1,
+        slotId,
+        angle: 0,
+        attackMultiplier: 1,
+        variant: 'normal',
+        enhanceCountAtTier: 0,
+        enhancements: createEmptyEnhancements(),
+      };
+      this.bladeHitMemory.set(pet.id, new Map());
+      return pet;
+    });
 
     this._state = {
       phase: 'running',
@@ -189,22 +219,26 @@ export class GameSimulation {
       baseHp: this.level.baseMaxHp,
       maxBaseHp: this.level.baseMaxHp,
       crystals: this.level.startingCrystals,
-      pets: [initialPet],
+      totalCrystalsEarned: 0,
+      pets: initialPets,
       enemies: [],
-      resources: [],
-      upgrades: { attack: 0, rotation: 0 },
-      cooldowns: { meteor: 0, freeze: 0, beltStop: 0 },
-      activeEffects: { freezeRemaining: 0, beltStopRemaining: 0 },
+      eggs: [],
+      cooldowns: { knockback: 0, slow: 0, meteor: 0, frenzy: 0 },
+      cooldownTicks: { knockback: 0, slow: 0, meteor: 0, frenzy: 0 },
+      activeEffects: {
+        slowRemaining: 0,
+        slowTicks: 0,
+        frenzyRemaining: 0,
+        frenzyTicks: 0,
+      },
       evolutionCount: 0,
       pendingEvolution: null,
       stars: 0,
-      summonCount: 0,
-      summonCost: getSummonCost(0),
-      attackUpgradeCost: getUpgradeCost(0),
-      rotationUpgradeCost: getUpgradeCost(0),
       kills: 0,
       eggsHatched: 0,
-      crystalsBroken: 0,
+      eggsMissed: 0,
+      enhanceAttempts: 0,
+      enhanceSuccesses: 0,
     };
 
     this.startWave(0);
@@ -239,11 +273,8 @@ export class GameSimulation {
       case 'evolve':
         return this.handleEvolve(command.choice);
 
-      case 'summon':
-        return this.handleSummon();
-
-      case 'upgrade':
-        return this.handleUpgrade(command.stat);
+      case 'enhance':
+        return this.handleEnhance(command.petId);
 
       case 'cast':
         return this.handleCast(command.skill, command.target);
@@ -258,68 +289,61 @@ export class GameSimulation {
     this._state.tick += 1;
     this._state.elapsed += dt;
 
-    const enemiesFrozen = this.freezeTicks > 0;
-    const beltsStopped = this.beltStopTicks > 0;
+    const slowActive = this.slowTicks > 0;
+    const frenzyActive = this.frenzyTicks > 0;
 
-    // 1. Decay cooldowns & active status effects using exact tick steps (no 1e-14 float residual)
-    const tickDelta = Math.abs(dt - SIM_DT) <= 1e-9 ? 1 : dt / SIM_DT;
-    this.cooldownTicks.meteor = this.decayTicks(this.cooldownTicks.meteor, tickDelta);
-    this.cooldownTicks.freeze = this.decayTicks(this.cooldownTicks.freeze, tickDelta);
-    this.cooldownTicks.beltStop = this.decayTicks(this.cooldownTicks.beltStop, tickDelta);
-    this.freezeTicks = this.decayTicks(this.freezeTicks, tickDelta);
-    this.beltStopTicks = this.decayTicks(this.beltStopTicks, tickDelta);
+    // 1. Decay all cooldowns & active status effects with exact integer ticks on SIM_DT
+    const tickDelta = Math.abs(dt - SIM_DT) <= 1e-9 ? 1 : Math.max(1, Math.round(dt / SIM_DT));
+    this.cooldownTicks.knockback = Math.max(0, this.cooldownTicks.knockback - tickDelta);
+    this.cooldownTicks.slow = Math.max(0, this.cooldownTicks.slow - tickDelta);
+    this.cooldownTicks.meteor = Math.max(0, this.cooldownTicks.meteor - tickDelta);
+    this.cooldownTicks.frenzy = Math.max(0, this.cooldownTicks.frenzy - tickDelta);
+    this.slowTicks = Math.max(0, this.slowTicks - tickDelta);
+    this.frenzyTicks = Math.max(0, this.frenzyTicks - tickDelta);
 
-    this._state.cooldowns.meteor = this.cooldownTicks.meteor * SIM_DT;
-    this._state.cooldowns.freeze = this.cooldownTicks.freeze * SIM_DT;
-    this._state.cooldowns.beltStop = this.cooldownTicks.beltStop * SIM_DT;
-    this._state.activeEffects.freezeRemaining = this.freezeTicks * SIM_DT;
-    this._state.activeEffects.beltStopRemaining = this.beltStopTicks * SIM_DT;
+    this.syncTimersToState();
 
-    // 2. Spawn enemies (unaffected by beltStop)
+    // 2. Spawn enemies along single track
     this.stepEnemySpawning(dt);
 
-    // 3. Spawn belt resources (frozen during beltStop)
-    if (!beltsStopped) {
-      this.stepBeltSpawning(dt);
-    }
+    // 3. Spawn pet eggs along the same single track using integer ticks
+    this.stepEggSpawning(tickDelta);
 
-    // 4. Advance positions along paths (do not settle end-of-path before blade hits)
+    // 4. Advance enemy & egg positions along shared enemyPoly (never settle end-of-path before blade combat)
+    const enemySpeedScale = slowActive ? SLOW_SPEED_FACTOR : 1;
     for (const enemy of this._state.enemies) {
       if (enemy.hitFlash > 0) {
         enemy.hitFlash = Math.max(0, enemy.hitFlash - dt);
       }
-      if (!enemiesFrozen) {
-        enemy.distance += enemy.speed * dt;
-        const pos = samplePolyline(this.enemyPoly, enemy.distance);
-        enemy.x = pos.x;
-        enemy.y = pos.y;
-      }
+      enemy.distance += enemy.speed * enemySpeedScale * dt;
+      const pos = samplePolyline(this.enemyPoly, enemy.distance);
+      enemy.x = pos.x;
+      enemy.y = pos.y;
     }
 
-    for (const res of this._state.resources) {
-      if (res.hitFlash > 0) {
-        res.hitFlash = Math.max(0, res.hitFlash - dt);
+    // Pet eggs are unaffected by slow
+    for (const egg of this._state.eggs) {
+      if (egg.hitFlash > 0) {
+        egg.hitFlash = Math.max(0, egg.hitFlash - dt);
       }
-      if (!beltsStopped) {
-        res.distance += res.speed * dt;
-        const pos = samplePolyline(this.beltPolys[res.beltIndex], res.distance);
-        res.x = pos.x;
-        res.y = pos.y;
-      }
+      egg.distance += egg.speed * dt;
+      const pos = samplePolyline(this.enemyPoly, egg.distance);
+      egg.x = pos.x;
+      egg.y = pos.y;
     }
 
-    // 5. Rotate deployed pets and resolve swept-sector blade hits on enemies & resources
-    this.stepBladeCombat(dt);
+    // 5. Rotate deployed pets and resolve swept-sector blade combat against enemies & eggs
+    this.stepBladeCombat(dt, frenzyActive);
 
-    // 6. Remove dead enemies and broken resources before end-of-path settlement
+    // 6. Remove killed enemies and hatched eggs BEFORE end-of-path arrival settlement
     if (this._state.enemies.some((e) => e.hp <= 0)) {
       this._state.enemies = this._state.enemies.filter((e) => e.hp > 0);
     }
-    if (this._state.resources.some((r) => r.hp <= 0)) {
-      this._state.resources = this._state.resources.filter((r) => r.hp > 0);
+    if (this._state.eggs.some((egg) => egg.hp <= 0)) {
+      this._state.eggs = this._state.eggs.filter((egg) => egg.hp > 0);
     }
 
-    // 7. Settle survivors reaching path end (enemies hit base; resources shredded by spikes)
+    // 7. Settle survivors reaching path end (enemies hit base; eggs shatter harmlessly)
     this.settlePathArrivals();
 
     // 8. Check terminal win/loss states
@@ -332,6 +356,23 @@ export class GameSimulation {
     }
 
     this.checkVictory();
+  }
+
+  private syncTimersToState(): void {
+    this._state.cooldownTicks.knockback = this.cooldownTicks.knockback;
+    this._state.cooldownTicks.slow = this.cooldownTicks.slow;
+    this._state.cooldownTicks.meteor = this.cooldownTicks.meteor;
+    this._state.cooldownTicks.frenzy = this.cooldownTicks.frenzy;
+
+    this._state.cooldowns.knockback = this.cooldownTicks.knockback * SIM_DT;
+    this._state.cooldowns.slow = this.cooldownTicks.slow * SIM_DT;
+    this._state.cooldowns.meteor = this.cooldownTicks.meteor * SIM_DT;
+    this._state.cooldowns.frenzy = this.cooldownTicks.frenzy * SIM_DT;
+
+    this._state.activeEffects.slowTicks = this.slowTicks;
+    this._state.activeEffects.slowRemaining = this.slowTicks * SIM_DT;
+    this._state.activeEffects.frenzyTicks = this.frenzyTicks;
+    this._state.activeEffects.frenzyRemaining = this.frenzyTicks * SIM_DT;
   }
 
   private checkVictory(): boolean {
@@ -353,11 +394,6 @@ export class GameSimulation {
       return true;
     }
     return false;
-  }
-
-  private decayTicks(current: number, delta: number): number {
-    const next = current - delta;
-    return next <= 1e-9 ? 0 : next;
   }
 
   private computeStars(): number {
@@ -455,104 +491,66 @@ export class GameSimulation {
       speed: spec.speed,
       radius: spec.radius,
       baseDamage: spec.baseDamage,
-      crystalReward: spec.crystalReward,
+      crystalDropMin: spec.crystalDropMin,
+      crystalDropMax: spec.crystalDropMax,
       armor: spec.armor,
       hitFlash: 0,
     });
   }
 
-  private stepBeltSpawning(dt: number): void {
-    this.beltSpawnTimer -= dt;
-    while (this.beltSpawnTimer <= 0) {
-      this.spawnResource();
-      this.beltSpawnTimer += this.level.beltSpawnInterval;
+  private stepEggSpawning(tickDelta: number): void {
+    this.eggSpawnTicks -= tickDelta;
+    while (this.eggSpawnTicks <= 0) {
+      this.spawnEgg();
+      this.eggSpawnTicks += this.level.eggSpawnIntervalTicks;
     }
   }
 
-  private spawnResource(): void {
-    const beltIndex = this.nextBeltCursor % this.level.belts.length;
-    this.nextBeltCursor += 1;
-    this.beltItemsSpawned += 1;
-
-    const start = this.level.belts[beltIndex][0];
-    // First belt item is always an egg to teach hatching & merging immediately
-    const isEgg = this.beltItemsSpawned === 1 ? true : this.rng.next() < EGG_SPAWN_CHANCE;
-    const waveScale = 1 + (this._state.wave - 1) * 0.08;
-
-    if (isEgg) {
-      const hp = Math.round(EGG_BASE_HP * (1 + (this._state.levelId - 1) * 0.15));
-      this._state.resources.push({
-        id: this.nextResourceId++,
-        kind: 'egg',
-        beltIndex,
-        x: start.x,
-        y: start.y,
-        distance: 0,
-        hp,
-        maxHp: hp,
-        speed: this.level.beltSpeed,
-        radius: 17,
-        crystalValue: 0,
-        hitFlash: 0,
-      });
-    } else {
-      const isLarge = this.rng.next() < CRYSTAL_LARGE_CHANCE;
-      const baseHp = isLarge ? CRYSTAL_LARGE_HP : CRYSTAL_SMALL_HP;
-      const baseVal = isLarge ? CRYSTAL_LARGE_VALUE : CRYSTAL_SMALL_VALUE;
-      const hp = Math.round(baseHp * waveScale);
-      const crystalValue = Math.round(baseVal * (1 + (this._state.wave - 1) * 0.04));
-      this._state.resources.push({
-        id: this.nextResourceId++,
-        kind: 'crystal',
-        beltIndex,
-        x: start.x,
-        y: start.y,
-        distance: 0,
-        hp,
-        maxHp: hp,
-        speed: this.level.beltSpeed,
-        radius: isLarge ? 19 : 16,
-        crystalValue,
-        hitFlash: 0,
-      });
-    }
+  private spawnEgg(): void {
+    const start = this.level.enemyPath[0];
+    const hp = this.level.eggBaseHp + (this._state.wave - 1) * this.level.eggHpPerWave;
+    this._state.eggs.push({
+      id: this.nextEggId++,
+      x: start.x,
+      y: start.y,
+      distance: 0,
+      hp,
+      maxHp: hp,
+      speed: this.level.eggSpeed,
+      radius: EGG_RADIUS,
+      hitFlash: 0,
+    });
   }
 
-  private stepBladeCombat(dt: number): void {
-    const attackScale = 1 + ATTACK_UPGRADE_BONUS * this._state.upgrades.attack;
-    const rotationScale = 1 + ROTATION_UPGRADE_BONUS * this._state.upgrades.rotation;
-
-    // Snapshot pets array because hatching an egg during combat appends a new pet
+  private stepBladeCombat(dt: number, frenzyActive: boolean): void {
+    // Snapshot deployed pets because hatching an egg appends a new pet mid-tick
     const deployedPets = this._state.pets.filter((p) => p.slotId !== null);
 
     for (const pet of deployedPets) {
       const slotId = pet.slotId;
       if (slotId === null) continue;
       const slotPos = this.level.slots[slotId];
-      const spec = getPetTierSpec(pet.tier, pet.variant);
+      const stats = getPetEffectiveStats(pet, frenzyActive);
       const prevAngle = pet.angle;
-      const deltaAngle = spec.baseAngularSpeed * rotationScale * dt;
-      const newAngle = prevAngle + deltaAngle;
+      const newAngle = prevAngle + stats.angularSpeed * dt;
       pet.angle = newAngle;
 
-      const rawDamage = Math.round(spec.baseDamage * pet.attackMultiplier * attackScale);
       let memory = this.bladeHitMemory.get(pet.id);
       if (!memory) {
         memory = new Map();
         this.bladeHitMemory.set(pet.id, memory);
       }
 
-      for (let b = 0; b < spec.bladeCount; b += 1) {
-        const bladeOffset = (b * TWO_PI) / spec.bladeCount;
+      for (let b = 0; b < stats.bladeCount; b += 1) {
+        const bladeOffset = (b * TWO_PI) / stats.bladeCount;
         const a0 = prevAngle + bladeOffset;
         const a1 = newAngle + bladeOffset;
 
-        // Shared swept-sector hit logic for enemies
         for (const enemy of this._state.enemies) {
           if (enemy.hp <= 0) continue;
           const hits = this.countSweptBladeHits(
             slotPos,
-            spec.orbitRadius,
+            stats.orbitRadius,
             a0,
             a1,
             enemy.x,
@@ -561,29 +559,31 @@ export class GameSimulation {
             `${b}:e:${enemy.id}`,
             memory,
           );
-          if (hits > 0) {
-            const effectiveDamage = Math.max(2, rawDamage - enemy.armor) * hits;
-            this.damageEnemy(enemy, effectiveDamage, pet.tier);
+          for (let h = 0; h < hits && enemy.hp > 0; h += 1) {
+            const baseHitDamage = Math.max(2, stats.damage - enemy.armor);
+            const isCrit = this.rng.next() < stats.critChance;
+            const effectiveDamage = isCrit ? Math.round(baseHitDamage * stats.critMultiplier) : baseHitDamage;
+            this.damageEnemy(enemy, effectiveDamage, pet.tier, isCrit);
           }
         }
 
-        // Shared swept-sector hit logic for belt resources
-        for (const res of this._state.resources) {
-          if (res.hp <= 0) continue;
+        for (const egg of this._state.eggs) {
+          if (egg.hp <= 0) continue;
           const hits = this.countSweptBladeHits(
             slotPos,
-            spec.orbitRadius,
+            stats.orbitRadius,
             a0,
             a1,
-            res.x,
-            res.y,
-            res.radius,
-            `${b}:r:${res.id}`,
+            egg.x,
+            egg.y,
+            egg.radius,
+            `${b}:g:${egg.id}`,
             memory,
           );
-          if (hits > 0) {
-            const effectiveDamage = rawDamage * hits;
-            this.damageResource(res, effectiveDamage, pet.tier);
+          for (let h = 0; h < hits && egg.hp > 0; h += 1) {
+            const isCrit = this.rng.next() < stats.critChance;
+            const effectiveDamage = isCrit ? Math.round(stats.damage * stats.critMultiplier) : stats.damage;
+            this.damageEgg(egg, effectiveDamage, pet.tier, isCrit);
           }
         }
       }
@@ -647,7 +647,7 @@ export class GameSimulation {
     return hitCount;
   }
 
-  private damageEnemy(enemy: Enemy, damage: number, petTier: number): void {
+  private damageEnemy(enemy: Enemy, damage: number, petTier: number, isCrit: boolean): void {
     if (enemy.hp <= 0) return;
     enemy.hp -= damage;
     enemy.hitFlash = HIT_FLASH_DURATION;
@@ -659,10 +659,13 @@ export class GameSimulation {
       y: enemy.y,
       damage,
       petTier,
+      isCrit,
     });
     if (enemy.hp <= 0) {
       enemy.hp = 0;
-      this._state.crystals += enemy.crystalReward;
+      const reward = this.rng.intRange(enemy.crystalDropMin, enemy.crystalDropMax);
+      this._state.crystals += reward;
+      this._state.totalCrystalsEarned += reward;
       this._state.kills += 1;
       if (enemy.kind === 'boss') {
         this._state.bossDefeated = true;
@@ -673,49 +676,38 @@ export class GameSimulation {
         kind: enemy.kind,
         x: enemy.x,
         y: enemy.y,
-        reward: enemy.crystalReward,
+        reward,
       });
     }
   }
 
-  private damageResource(res: ResourceItem, damage: number, petTier: number): void {
-    if (res.hp <= 0) return;
-    res.hp -= damage;
-    res.hitFlash = HIT_FLASH_DURATION;
+  private damageEgg(egg: PetEgg, damage: number, petTier: number, isCrit: boolean): void {
+    if (egg.hp <= 0) return;
+    egg.hp -= damage;
+    egg.hitFlash = HIT_FLASH_DURATION;
     this.events.push({
       type: 'bladeHit',
-      targetKind: 'resource',
-      targetId: res.id,
-      x: res.x,
-      y: res.y,
+      targetKind: 'egg',
+      targetId: egg.id,
+      x: egg.x,
+      y: egg.y,
       damage,
       petTier,
+      isCrit,
     });
-    if (res.hp <= 0) {
-      res.hp = 0;
-      if (res.kind === 'egg') {
-        const slotId = this.findFirstEmptySlot();
-        const pet = this.createPet(1, slotId, 1, 'normal');
-        this._state.eggsHatched += 1;
-        this.events.push({
-          type: 'eggHatched',
-          resourceId: res.id,
-          petId: pet.id,
-          slotId,
-          x: res.x,
-          y: res.y,
-        });
-      } else {
-        this._state.crystals += res.crystalValue;
-        this._state.crystalsBroken += 1;
-        this.events.push({
-          type: 'crystalBroken',
-          resourceId: res.id,
-          amount: res.crystalValue,
-          x: res.x,
-          y: res.y,
-        });
-      }
+    if (egg.hp <= 0) {
+      egg.hp = 0;
+      const slotId = this.findFirstEmptySlot();
+      const pet = this.createPet(1, slotId, 1, 'normal', createEmptyEnhancements());
+      this._state.eggsHatched += 1;
+      this.events.push({
+        type: 'eggHatched',
+        eggId: egg.id,
+        petId: pet.id,
+        slotId,
+        x: egg.x,
+        y: egg.y,
+      });
     }
   }
 
@@ -738,22 +730,21 @@ export class GameSimulation {
     }
     this._state.enemies = survivingEnemies;
 
-    const survivingResources: ResourceItem[] = [];
-    for (const res of this._state.resources) {
-      const beltLen = this.beltPolys[res.beltIndex].totalLength;
-      if (res.distance >= beltLen) {
+    const survivingEggs: PetEgg[] = [];
+    for (const egg of this._state.eggs) {
+      if (egg.distance >= this.enemyPoly.totalLength) {
+        this._state.eggsMissed += 1;
         this.events.push({
-          type: 'resourceDestroyed',
-          resourceId: res.id,
-          kind: res.kind,
-          x: res.x,
-          y: res.y,
+          type: 'eggMissed',
+          eggId: egg.id,
+          x: egg.x,
+          y: egg.y,
         });
       } else {
-        survivingResources.push(res);
+        survivingEggs.push(egg);
       }
     }
-    this._state.resources = survivingResources;
+    this._state.eggs = survivingEggs;
   }
 
   private findFirstEmptySlot(): number | null {
@@ -771,7 +762,13 @@ export class GameSimulation {
     return null;
   }
 
-  private createPet(tier: number, slotId: number | null, attackMultiplier: number, variant: Pet['variant']): Pet {
+  private createPet(
+    tier: number,
+    slotId: number | null,
+    attackMultiplier: number,
+    variant: Pet['variant'],
+    enhancements: PetEnhancements,
+  ): Pet {
     const pet: Pet = {
       id: this.nextPetId++,
       tier,
@@ -779,6 +776,8 @@ export class GameSimulation {
       angle: 0,
       attackMultiplier,
       variant,
+      enhanceCountAtTier: 0,
+      enhancements,
     };
     this._state.pets.push(pet);
     this.bladeHitMemory.set(pet.id, new Map());
@@ -813,16 +812,20 @@ export class GameSimulation {
       return true;
     }
 
-    // Case 3: Same tier < 4 -> direct merge (preserve hit memory for matching-phase blades)
+    // Case 3: Same tier < 4 -> direct merge (preserve hit memory for matching-phase blades & inherit enhancements)
     if (sourcePet.tier < 4) {
       const prevBladeCount = getPetTierSpec(targetPet.tier, targetPet.variant).bladeCount;
       const nextTier = targetPet.tier + 1;
       const nextBladeCount = getPetTierSpec(nextTier, 'normal').bladeCount;
+      const inherited = mergeEnhancements(sourcePet.enhancements, targetPet.enhancements);
+
       this._state.pets = this._state.pets.filter((p) => p.id !== sourcePet.id);
       this.bladeHitMemory.delete(sourcePet.id);
       targetPet.tier = nextTier;
       targetPet.attackMultiplier = 1;
       targetPet.variant = 'normal';
+      targetPet.enhanceCountAtTier = 0;
+      targetPet.enhancements = inherited;
       this.bladeHitMemory.set(
         targetPet.id,
         this.remapBladeHitMemory(this.bladeHitMemory.get(targetPet.id), prevBladeCount, nextBladeCount),
@@ -897,6 +900,12 @@ export class GameSimulation {
 
     const pending = this._state.pendingEvolution;
     const evolutionIndex = this._state.evolutionCount;
+    const sourcePet = this._state.pets.find((p) => p.id === pending.sourcePetId);
+    const targetPet = this._state.pets.find((p) => p.id === pending.targetPetId);
+    const inherited = mergeEnhancements(
+      sourcePet ? sourcePet.enhancements : createEmptyEnhancements(),
+      targetPet ? targetPet.enhancements : createEmptyEnhancements(),
+    );
 
     // Clear lock first so evolution settles exactly once
     this._state.pendingEvolution = null;
@@ -912,7 +921,7 @@ export class GameSimulation {
     const pos = this.level.slots[pending.slotId];
 
     if (choice === 'safe') {
-      const evolved = this.createPet(pending.tier + 1, pending.slotId, 1, 'safe');
+      const evolved = this.createPet(pending.tier + 1, pending.slotId, 1, 'safe', inherited);
       this._state.phase = 'running';
       this.events.push({
         type: 'evolutionResolved',
@@ -935,6 +944,7 @@ export class GameSimulation {
         pending.slotId,
         MUTATION_ATTACK_MULTIPLIER,
         'mutation',
+        inherited,
       );
       this._state.phase = 'running';
       this.events.push({
@@ -951,10 +961,10 @@ export class GameSimulation {
       return true;
     }
 
-    // Mutation failed: produce tier - 1 pet + refund one base summon cost
+    // Mutation failed: produce tier - 1 pet (inheriting enhancements) + refund MUTATION_FAIL_REFUND
     const downgradedTier = Math.max(1, pending.tier - 1);
-    const downgraded = this.createPet(downgradedTier, pending.slotId, 1, 'normal');
-    const refund = BASE_SUMMON_COST;
+    const downgraded = this.createPet(downgradedTier, pending.slotId, 1, 'normal', inherited);
+    const refund = MUTATION_FAIL_REFUND;
     this._state.crystals += refund;
     this._state.phase = 'running';
     this.events.push({
@@ -971,48 +981,96 @@ export class GameSimulation {
     return true;
   }
 
-  private handleSummon(): boolean {
+  private handleEnhance(petId: number): boolean {
     if (this._state.phase !== 'running') return false;
-    const cost = this._state.summonCost;
+    const pet = this._state.pets.find((p) => p.id === petId);
+    if (!pet) return false;
+    if (pet.tier < 4) return false;
+    if (pet.enhanceCountAtTier >= MAX_ENHANCE_PER_TIER) return false;
+
+    const cost = getEnhanceCost(pet.tier);
     if (this._state.crystals < cost) return false;
 
     this._state.crystals -= cost;
-    this._state.summonCount += 1;
-    this._state.summonCost = getSummonCost(this._state.summonCount);
+    this._state.enhanceAttempts += 1;
 
-    const slotId = this.findFirstEmptySlot();
-    const pet = this.createPet(1, slotId, 1, 'normal');
+    const successRate = getEnhanceSuccessRate(pet.tier);
+    const success = this.rng.next() < successRate;
+    const affixes: EnhanceAffix[] = [];
+    let mutated = false;
+
+    if (success) {
+      pet.enhanceCountAtTier += 1;
+      pet.enhancements.totalSuccesses += 1;
+      this._state.enhanceSuccesses += 1;
+
+      mutated = this.rng.next() < ENHANCE_MUTATION_CHANCE;
+      const chosenStats = this.pickEnhanceStats(mutated ? 2 : 1);
+      const ranges = mutated ? ENHANCE_MUTATION_RANGES : ENHANCE_NORMAL_RANGES;
+
+      for (const stat of chosenStats) {
+        const [minPct, maxPct] = ranges[stat];
+        const delta = this.rng.intRange(minPct, maxPct) / 100;
+        affixes.push({ stat, delta });
+        this.applyEnhanceAffix(pet.enhancements, stat, delta);
+      }
+    }
+
+    const pos =
+      pet.slotId !== null
+        ? this.level.slots[pet.slotId]
+        : { x: VIEWBOX_WIDTH / 2, y: BENCH_Y };
+    const spec = getPetTierSpec(pet.tier, pet.variant);
+
     this.events.push({
-      type: 'petSummoned',
+      type: 'petEnhanced',
       petId: pet.id,
-      slotId,
+      petName: spec.name,
+      tier: pet.tier,
       cost,
+      success,
+      mutated,
+      successRate,
+      enhanceCountAtTier: pet.enhanceCountAtTier,
+      affixes,
+      x: pos.x,
+      y: pos.y,
     });
     return true;
   }
 
-  private handleUpgrade(stat: 'attack' | 'rotation'): boolean {
-    if (this._state.phase !== 'running') return false;
-    const currentLevel = this._state.upgrades[stat];
-    const cost = getUpgradeCost(currentLevel);
-    if (this._state.crystals < cost) return false;
-
-    this._state.crystals -= cost;
-    const nextLevel = currentLevel + 1;
-    this._state.upgrades[stat] = nextLevel;
-    if (stat === 'attack') {
-      this._state.attackUpgradeCost = getUpgradeCost(nextLevel);
-    } else {
-      this._state.rotationUpgradeCost = getUpgradeCost(nextLevel);
+  private pickEnhanceStats(count: number): EnhanceAffixStat[] {
+    const pool: EnhanceAffixStat[] = [...ENHANCE_AFFIX_STATS];
+    const picked: EnhanceAffixStat[] = [];
+    for (let i = 0; i < count && pool.length > 0; i += 1) {
+      const idx = this.rng.intRange(0, pool.length - 1);
+      picked.push(pool[idx]);
+      pool.splice(idx, 1);
     }
-    this.events.push({ type: 'upgraded', stat, level: nextLevel, cost });
-    return true;
+    return picked;
   }
 
-  private handleCast(skill: 'meteor' | 'freeze' | 'beltStop', target?: Point): boolean {
+  private applyEnhanceAffix(enh: PetEnhancements, stat: EnhanceAffixStat, delta: number): void {
+    switch (stat) {
+      case 'attack':
+        enh.attackBonus = round4(enh.attackBonus + delta);
+        break;
+      case 'speed':
+        enh.speedBonus = round4(enh.speedBonus + delta);
+        break;
+      case 'critChance':
+        enh.critChanceBonus = Math.min(MAX_CRIT_BONUS, round4(enh.critChanceBonus + delta));
+        break;
+      case 'critMultiplier':
+        enh.critMultiplierBonus = round4(enh.critMultiplierBonus + delta);
+        break;
+    }
+  }
+
+  private handleCast(skill: Skill, target?: Point): boolean {
     if (this._state.phase !== 'running') return false;
     const spec = SKILL_SPECS[skill];
-    if (this._state.cooldowns[skill] > 0) return false;
+    if (this.cooldownTicks[skill] > 0) return false;
     if (this._state.crystals < spec.cost) return false;
 
     if (skill === 'meteor' && target !== undefined) {
@@ -1029,22 +1087,45 @@ export class GameSimulation {
     }
 
     this._state.crystals -= spec.cost;
-    this.cooldownTicks[skill] = Math.round(spec.cooldown / SIM_DT);
-    this._state.cooldowns[skill] = this.cooldownTicks[skill] * SIM_DT;
+    this.cooldownTicks[skill] = spec.cooldownTicks;
+    this.syncTimersToState();
+
+    if (skill === 'knockback') {
+      const pushBack = spec.knockbackDistance ?? KNOCKBACK_DISTANCE;
+      let hits = 0;
+      for (const enemy of this._state.enemies) {
+        if (enemy.hp <= 0) continue;
+        enemy.distance = Math.max(0, enemy.distance - pushBack);
+        const pos = samplePolyline(this.enemyPoly, enemy.distance);
+        enemy.x = pos.x;
+        enemy.y = pos.y;
+        hits += 1;
+      }
+      this.events.push({ type: 'skillCast', skill, hits });
+      return true;
+    }
+
+    if (skill === 'slow') {
+      const durationTicks = spec.durationTicks ?? SLOW_DURATION_TICKS;
+      this.slowTicks = Math.max(this.slowTicks, durationTicks);
+      this.syncTimersToState();
+      this.events.push({ type: 'skillCast', skill });
+      return true;
+    }
 
     if (skill === 'meteor') {
       const impactPoint = target ?? this.pickDefaultMeteorTarget();
-      const radius = spec.radius ?? 120;
-      const attackScale = 1 + ATTACK_UPGRADE_BONUS * this._state.upgrades.attack;
-      const damage = Math.round((spec.baseDamage ?? 110) * attackScale);
+      const radius = spec.radius ?? 125;
+      const damage = spec.baseDamage ?? 200;
       let hits = 0;
 
+      // Meteor damages ONLY enemies, never eggs
       for (const enemy of this._state.enemies) {
         if (enemy.hp <= 0) continue;
         const dist = Math.hypot(enemy.x - impactPoint.x, enemy.y - impactPoint.y);
         if (dist <= radius + enemy.radius) {
           hits += 1;
-          this.damageEnemy(enemy, damage, 5);
+          this.damageEnemy(enemy, damage, 5, false);
         }
       }
       if (this._state.enemies.some((e) => e.hp <= 0)) {
@@ -1062,17 +1143,10 @@ export class GameSimulation {
       return true;
     }
 
-    if (skill === 'freeze') {
-      const durationTicks = Math.round((spec.duration ?? 4.5) / SIM_DT);
-      this.freezeTicks = Math.max(this.freezeTicks, durationTicks);
-      this._state.activeEffects.freezeRemaining = this.freezeTicks * SIM_DT;
-      this.events.push({ type: 'skillCast', skill });
-      return true;
-    }
-
-    const durationTicks = Math.round((spec.duration ?? 5.0) / SIM_DT);
-    this.beltStopTicks = Math.max(this.beltStopTicks, durationTicks);
-    this._state.activeEffects.beltStopRemaining = this.beltStopTicks * SIM_DT;
+    // frenzy
+    const durationTicks = spec.durationTicks ?? FRENZY_DURATION_TICKS;
+    this.frenzyTicks = Math.max(this.frenzyTicks, durationTicks);
+    this.syncTimersToState();
     this.events.push({ type: 'skillCast', skill });
     return true;
   }

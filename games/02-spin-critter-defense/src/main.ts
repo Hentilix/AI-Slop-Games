@@ -3,12 +3,14 @@ import { MAX_FRAME_DT, SIM_DT, SKILL_SPECS } from './config/constants.ts';
 import { getLevelConfig } from './config/levels.ts';
 import { GameRenderer, type DragState } from './render/gameRenderer.ts';
 import { GameSimulation } from './sim/simulation.ts';
-import type { LevelId, Point, Skill } from './sim/types.ts';
+import type { LevelId, Pet, Point, Skill } from './sim/types.ts';
 import { HudController } from './ui/hud.ts';
 import { getBrowserStorage, persistVictoryEvents, saveLevelStars } from './ui/progress.ts';
 
-const svg = document.getElementById('game-svg') as unknown as SVGSVGElement;
-const renderer = new GameRenderer(svg);
+const DRAG_THRESHOLD_PX = 8;
+
+const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
+const renderer = new GameRenderer(canvas);
 const synth = new SoundSynth();
 
 let sim: GameSimulation | null = null;
@@ -17,8 +19,17 @@ let runSeedCounter = 20261226;
 let inMenu = true;
 let resultPersisted = false;
 
+interface PendingPointer {
+  pointerId: number;
+  startClientX: number;
+  startClientY: number;
+  pet: Pet;
+  isDragging: boolean;
+}
+
+let pendingPointer: PendingPointer | null = null;
 let dragState: DragState | null = null;
-let activePointerId: number | null = null;
+let selectedPetId: number | null = null;
 let aimingMeteor = false;
 let meteorAimPos: Point | null = null;
 
@@ -27,8 +38,9 @@ function startLevel(levelId: LevelId): void {
   currentLevelId = levelId;
   inMenu = false;
   resultPersisted = false;
+  pendingPointer = null;
   dragState = null;
-  activePointerId = null;
+  selectedPetId = null;
   aimingMeteor = false;
   meteorAimPos = null;
 
@@ -36,22 +48,20 @@ function startLevel(levelId: LevelId): void {
   sim = new GameSimulation(levelId, runSeedCounter);
   renderer.loadLevel(getLevelConfig(levelId));
   hud.showGame();
-  hud.update(sim.state, false);
+  renderer.syncCanvasSize();
+  hud.update(sim.state, false, selectedPetId);
 }
 
 const hud = new HudController({
   onSelectLevel: (levelId) => startLevel(levelId),
-  onSummon: () => {
+  onEnhance: (petId) => {
     synth.unlock();
-    if (!sim) return;
-    sim.dispatch({ type: 'summon' });
+    if (!sim || sim.state.phase !== 'running') return;
+    sim.dispatch({ type: 'enhance', petId });
     flushEvents();
   },
-  onUpgrade: (stat) => {
-    synth.unlock();
-    if (!sim) return;
-    sim.dispatch({ type: 'upgrade', stat });
-    flushEvents();
+  onCloseTowerPanel: () => {
+    selectedPetId = null;
   },
   onSkillClick: (skill: Skill) => {
     synth.unlock();
@@ -62,9 +72,9 @@ const hud = new HudController({
         meteorAimPos = null;
         return;
       }
-      if (sim.state.cooldowns.meteor > 0 || sim.state.crystals < SKILL_SPECS.meteor.cost) return;
+      if (sim.state.cooldownTicks.meteor > 0 || sim.state.crystals < SKILL_SPECS.meteor.cost) return;
       aimingMeteor = true;
-      meteorAimPos = { x: 300, y: 320 };
+      meteorAimPos = { x: 300, y: 340 };
       return;
     }
     sim.dispatch({ type: 'cast', skill });
@@ -81,6 +91,7 @@ const hud = new HudController({
     if (!sim) return;
     aimingMeteor = false;
     meteorAimPos = null;
+    pendingPointer = null;
     dragState = null;
     if (sim.state.phase === 'running') {
       sim.dispatch({ type: 'pause' });
@@ -97,7 +108,9 @@ const hud = new HudController({
     persistVictoryStarsIfNeeded();
     aimingMeteor = false;
     meteorAimPos = null;
+    pendingPointer = null;
     dragState = null;
+    selectedPetId = null;
     inMenu = true;
     hud.showMenu();
   },
@@ -114,19 +127,33 @@ function flushEvents(): void {
   if (!sim) return;
   const events = sim.drainEvents();
   if (events.length === 0) return;
+
+  for (const ev of events) {
+    if (ev.type === 'petEnhanced') {
+      hud.showEnhanceToast(ev);
+    } else if (ev.type === 'evolutionResolved') {
+      selectedPetId = ev.petId;
+    } else if (ev.type === 'petMerged' && selectedPetId !== null) {
+      if (!sim.state.pets.some((p) => p.id === selectedPetId)) {
+        selectedPetId = ev.petId;
+      }
+    }
+  }
+
   renderer.ingestEvents(events);
   synth.consumeEvents(events);
+
   if (!resultPersisted && persistVictoryEvents(getBrowserStorage(), sim.state.levelId, events, false)) {
     resultPersisted = true;
     hud.renderLevelSelect();
   }
 }
 
-// Pointer Events with capture + SVG inverse CTM for crisp mobile & desktop drag/drop
-svg.addEventListener('pointerdown', (e) => {
+// Pointer Events with capture + <8px click-to-select vs >=8px drag-to-drop discrimination
+canvas.addEventListener('pointerdown', (e) => {
   synth.unlock();
   if (!sim || inMenu || sim.state.phase !== 'running') return;
-  const world = renderer.screenToWorld(e.clientX, e.clientY);
+  const world = renderer.clientToWorld(e.clientX, e.clientY);
   if (!world) return;
 
   if (aimingMeteor) {
@@ -139,23 +166,25 @@ svg.addEventListener('pointerdown', (e) => {
     return;
   }
 
-  const pet = renderer.findPetAt(sim.state, world);
-  if (!pet) return;
+  const pet = renderer.hitTestPet(sim.state, world);
+  if (!pet) {
+    selectedPetId = null;
+    return;
+  }
 
-  activePointerId = e.pointerId;
-  svg.setPointerCapture(e.pointerId);
-  dragState = {
-    petId: pet.id,
-    petTier: pet.tier,
-    petVariant: pet.variant,
-    pointerPos: world,
-    hoverSlotId: renderer.findSlotAt(world),
+  canvas.setPointerCapture(e.pointerId);
+  pendingPointer = {
+    pointerId: e.pointerId,
+    startClientX: e.clientX,
+    startClientY: e.clientY,
+    pet,
+    isDragging: false,
   };
 });
 
-svg.addEventListener('pointermove', (e) => {
+canvas.addEventListener('pointermove', (e) => {
   if (!sim || inMenu) return;
-  const world = renderer.screenToWorld(e.clientX, e.clientY);
+  const world = renderer.clientToWorld(e.clientX, e.clientY);
   if (!world) return;
 
   if (aimingMeteor) {
@@ -163,41 +192,77 @@ svg.addEventListener('pointermove', (e) => {
     return;
   }
 
-  if (dragState && activePointerId === e.pointerId) {
+  if (!pendingPointer || pendingPointer.pointerId !== e.pointerId) return;
+
+  if (!pendingPointer.isDragging) {
+    const moveDist = Math.hypot(
+      e.clientX - pendingPointer.startClientX,
+      e.clientY - pendingPointer.startClientY,
+    );
+    if (moveDist < DRAG_THRESHOLD_PX) return;
+
+    pendingPointer.isDragging = true;
+    dragState = {
+      petId: pendingPointer.pet.id,
+      petTier: pendingPointer.pet.tier,
+      petVariant: pendingPointer.pet.variant,
+      pointerPos: world,
+      hoverSlotId: renderer.hitTestSlot(world),
+    };
+  } else if (dragState) {
     dragState.pointerPos = world;
-    dragState.hoverSlotId = renderer.findSlotAt(world);
+    dragState.hoverSlotId = renderer.hitTestSlot(world);
   }
 });
 
-function finishDrag(e: PointerEvent, commit: boolean): void {
-  if (!dragState || activePointerId !== e.pointerId) return;
-  if (svg.hasPointerCapture(e.pointerId)) {
-    svg.releasePointerCapture(e.pointerId);
+function finishPointer(e: PointerEvent, commit: boolean): void {
+  if (!pendingPointer || pendingPointer.pointerId !== e.pointerId) return;
+  if (canvas.hasPointerCapture(e.pointerId)) {
+    canvas.releasePointerCapture(e.pointerId);
   }
-  const finished = dragState;
+
+  const ended = pendingPointer;
+  const finishedDrag = dragState;
+  pendingPointer = null;
   dragState = null;
-  activePointerId = null;
 
   if (!commit || !sim || sim.state.phase !== 'running') return;
 
-  const releaseWorld = renderer.screenToWorld(e.clientX, e.clientY);
+  // Displacement < 8px => click-to-select tower (never triggers drop)
+  if (!ended.isDragging || !finishedDrag) {
+    selectedPetId = ended.pet.id;
+    return;
+  }
+
+  const releaseWorld = renderer.clientToWorld(e.clientX, e.clientY);
   if (!releaseWorld) return;
-  const releaseSlotId = renderer.findSlotAt(releaseWorld);
+  const releaseSlotId = renderer.hitTestSlot(releaseWorld);
   if (releaseSlotId === null) return;
 
-  sim.dispatch({ type: 'drop', petId: finished.petId, slotId: releaseSlotId });
-  flushEvents();
+  const dropped = sim.dispatch({ type: 'drop', petId: finishedDrag.petId, slotId: releaseSlotId });
+  if (dropped) {
+    selectedPetId = finishedDrag.petId;
+    flushEvents();
+  }
 }
 
-svg.addEventListener('pointerup', (e) => finishDrag(e, true));
-svg.addEventListener('pointercancel', (e) => finishDrag(e, false));
+canvas.addEventListener('pointerup', (e) => finishPointer(e, true));
+canvas.addEventListener('pointercancel', (e) => finishPointer(e, false));
+
+window.addEventListener('resize', () => renderer.syncCanvasSize());
 
 window.addEventListener('keydown', (e) => {
   if (e.repeat || inMenu || !sim) return;
-  if (e.key === 'Escape' && aimingMeteor) {
-    aimingMeteor = false;
-    meteorAimPos = null;
-    return;
+  if (e.key === 'Escape') {
+    if (aimingMeteor) {
+      aimingMeteor = false;
+      meteorAimPos = null;
+      return;
+    }
+    if (selectedPetId !== null && sim.state.phase === 'running') {
+      selectedPetId = null;
+      return;
+    }
   }
   if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
     if (sim.state.phase === 'running') {
@@ -208,7 +273,7 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-// Preload Level 1 background behind menu so stage looks vibrant immediately
+// Preload Level 1 backdrop behind menu
 renderer.loadLevel(getLevelConfig(1));
 hud.showMenu();
 
@@ -234,13 +299,26 @@ function frame(now: number): void {
       accumulator = 0;
       aimingMeteor = false;
       meteorAimPos = null;
+      pendingPointer = null;
+      dragState = null;
     }
 
     flushEvents();
     persistVictoryStarsIfNeeded();
 
-    renderer.render(sim.state, frameDt, dragState, aimingMeteor ? meteorAimPos : null);
-    hud.update(sim.state, aimingMeteor);
+    // Auto-clear stale selection if pet disappeared
+    if (selectedPetId !== null && !sim.state.pets.some((p) => p.id === selectedPetId)) {
+      selectedPetId = null;
+    }
+
+    renderer.render(
+      sim.state,
+      frameDt,
+      dragState,
+      aimingMeteor ? meteorAimPos : null,
+      selectedPetId,
+    );
+    hud.update(sim.state, aimingMeteor, selectedPetId);
   }
 
   requestAnimationFrame(frame);
