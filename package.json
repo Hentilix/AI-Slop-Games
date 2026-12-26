@@ -1,0 +1,8 @@
+{
+  "name": "ai-slop-games",
+  "private": true,
+  "scripts": {
+    "sync:blog": "node ../hentilix/scripts/sync-games.cjs --build",
+    "deploy:blog": "node ../hentilix/scripts/sync-games.cjs --build --verify"
+  }
+}

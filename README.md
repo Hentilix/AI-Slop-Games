@@ -34,6 +34,13 @@ bun test
 bun run build
 ```
 
+同步到博客（`hentilix.pages.dev/games/`）：
+
+```bash
+bun run sync:blog      # 构建所有游戏并同步 dist/ 与 games.json 到 ../hentilix
+bun run deploy:blog    # 构建同步并运行博客的 npm test && npm run build 验收
+```
+
 ## 技术栈约定
 
 - **构建与运行**：Bun + Vite + TypeScript

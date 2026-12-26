@@ -1,0 +1,19 @@
+{
+  "repository": "https://github.com/Hentilix/AI-Slop-Games",
+  "tagline": "把信息流里那些看着上头、点进去全是虚假宣传的小游戏，做成打开浏览器就能直接玩的版本。",
+  "items": [
+    {
+      "id": "01-three-lane-defense",
+      "number": "01",
+      "title": "三栏守关",
+      "subtitle": "Three-Lane Defense",
+      "status": "可玩 · M3",
+      "updated": "2026.12",
+      "stack": "Three.js · TypeScript · Web Audio",
+      "description": "左栏连续接 +1 扩充小队，中栏迎战四阶进化怪潮、重甲盾兵与高血精英（支持经典纯三栏与 ×2/×3 弹幕倍增门双模式），右栏二选一打爆升级武器、强化数值或维修防线。",
+      "controls": "触屏单指滑动 / 鼠标移动 / A·D 方向键 · P 暂停",
+      "source": "灵感源自信息流三栏守关广告，去除虚假宣传与强制战败",
+      "repo": "https://github.com/Hentilix/AI-Slop-Games/tree/main/games/01-three-lane-defense"
+    }
+  ]
+}
