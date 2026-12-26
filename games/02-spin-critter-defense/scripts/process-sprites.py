@@ -56,6 +56,7 @@ ASSET_SPECS: tuple[AssetSpec, ...] = (
     AssetSpec("enemy-grunt", "enemies/enemy-grunt.png", 256, 256, "sprite"),
     AssetSpec("enemy-runner", "enemies/enemy-runner.png", 256, 256, "sprite"),
     AssetSpec("enemy-shield", "enemies/enemy-shield.png", 256, 256, "sprite"),
+    AssetSpec("enemy-shaman", "enemies/enemy-shaman.png", 256, 256, "sprite"),
     AssetSpec("enemy-elite", "enemies/enemy-elite.png", 256, 256, "sprite"),
     AssetSpec("enemy-boss-l1", "enemies/enemy-boss-l1.png", 320, 320, "sprite"),
     AssetSpec("pet-egg", "items/pet-egg.png", 192, 192, "sprite"),
@@ -277,8 +278,10 @@ def process_sprite(raw_path: Path, out_path: Path, target_w: int, target_h: int)
         fitted.save(out_path, format="PNG", optimize=True)
 
 
-def run_batch(raw_dir: Path, assets_dir: Path) -> None:
+def run_batch(raw_dir: Path, assets_dir: Path, only_stems: set[str] | None = None) -> None:
     for spec in ASSET_SPECS:
+        if only_stems is not None and spec.stem not in only_stems:
+            continue
         raw_path = find_raw_file(raw_dir, spec.stem)
         out_path = assets_dir / spec.rel_out
         if spec.kind == "map":
@@ -358,19 +361,21 @@ def run_audit(assets_dir: Path) -> int:
             print(f"  - {err}")
         return 1
 
-    print("[audit] PASSED: all 14 assets verified.")
+    print(f"[audit] PASSED: all {len(ASSET_SPECS)} assets verified.")
     return 0
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Process and audit Game #02 sprite & map assets.")
     parser.add_argument("--audit-only", action="store_true", help="Only audit output assets without reprocessing.")
+    parser.add_argument("--only", type=str, default=None, help="Comma-separated asset stems to process (still audits all).")
     parser.add_argument("--raw-dir", type=Path, default=RAW_DIR, help="Input directory containing raw assets.")
     parser.add_argument("--assets-dir", type=Path, default=ASSETS_DIR, help="Output public/assets directory.")
     args = parser.parse_args()
 
+    only_stems = {s.strip() for s in args.only.split(",") if s.strip()} if args.only else None
     if not args.audit_only:
-        run_batch(args.raw_dir, args.assets_dir)
+        run_batch(args.raw_dir, args.assets_dir, only_stems)
 
     sys.exit(run_audit(args.assets_dir))
 

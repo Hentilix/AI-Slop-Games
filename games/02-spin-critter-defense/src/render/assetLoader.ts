@@ -12,6 +12,7 @@ export type AssetKey =
   | 'enemyGrunt'
   | 'enemyRunner'
   | 'enemyShield'
+  | 'enemyShaman'
   | 'enemyElite'
   | 'enemyBossL1'
   | 'petEgg';
@@ -28,6 +29,7 @@ const ASSET_MANIFEST: Record<AssetKey, { path: string; needsWhiteFlash: boolean 
   enemyGrunt: { path: './assets/enemies/enemy-grunt.png', needsWhiteFlash: true },
   enemyRunner: { path: './assets/enemies/enemy-runner.png', needsWhiteFlash: true },
   enemyShield: { path: './assets/enemies/enemy-shield.png', needsWhiteFlash: true },
+  enemyShaman: { path: './assets/enemies/enemy-shaman.png', needsWhiteFlash: true },
   enemyElite: { path: './assets/enemies/enemy-elite.png', needsWhiteFlash: true },
   enemyBossL1: { path: './assets/enemies/enemy-boss-l1.png', needsWhiteFlash: true },
   petEgg: { path: './assets/items/pet-egg.png', needsWhiteFlash: true },
@@ -120,6 +122,8 @@ export function getEnemyAssetKey(kind: EnemyKind): AssetKey {
       return 'enemyRunner';
     case 'shield':
       return 'enemyShield';
+    case 'shaman':
+      return 'enemyShaman';
     case 'elite':
       return 'enemyElite';
     case 'boss':

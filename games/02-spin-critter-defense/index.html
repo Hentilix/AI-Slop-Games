@@ -17,7 +17,7 @@
           <div class="hud-left">
             <div class="hud-pill level-pill">
               <span id="hud-level-name" class="pill-title">橡果林荫道</span>
-              <span id="hud-wave" class="pill-sub">第 1/8 波</span>
+              <span id="hud-wave" class="pill-sub">第 1/12 波</span>
             </div>
             <div class="hud-pill hp-pill">
               <span class="pill-icon">🏰</span>
@@ -26,6 +26,9 @@
             <div class="hud-pill crystal-pill">
               <span class="pill-icon">💎</span>
               <span id="hud-crystals" class="pill-val">10</span>
+            </div>
+            <div id="hud-threat" class="hud-pill threat-pill hidden" title="随我方战力动态触发的敌军增援倍率">
+              ⚠ 增援 ×1.00
             </div>
           </div>
           <div class="hud-right">
@@ -39,7 +42,8 @@
         <main class="stage-wrap">
           <canvas id="game-canvas" class="game-canvas" aria-label="旋刃宠防线战场"></canvas>
           <div id="enhance-toast" class="enhance-toast hidden" role="status" aria-live="polite"></div>
-          <div id="aim-banner" class="aim-banner hidden">☄ 点击战区释放陨石（再次点击按钮取消）</div>
+          <div id="wave-banner" class="wave-banner hidden" role="status" aria-live="polite"></div>
+          <div id="aim-banner" class="aim-banner hidden">☄ 点击战区释放陨石（无视高低差 · 再次点击取消）</div>
         </main>
 
         <!-- Single-Tower Independent Enhancement Inspector -->
@@ -47,7 +51,9 @@
           <div class="tower-panel-head">
             <div class="tower-identity">
               <span id="tp-tier" class="tp-tier-badge">T4</span>
-              <strong id="tp-name" class="tp-name">四刃剑兽</strong>
+              <strong id="tp-name" class="tp-name">金狮圣骑</strong>
+              <span id="tp-elevation" class="tp-elev-badge">▲ 高地</span>
+              <span id="tp-cross" class="tp-cross-badge hidden">🪽 浮空跨层</span>
               <span id="tp-stars" class="tp-stars"></span>
             </div>
             <button id="btn-tp-close" class="tp-close-btn" type="button" aria-label="关闭塔面板">✕</button>
@@ -61,6 +67,7 @@
                 <span>×1.5</span>
               </div>
               <div id="tp-affixes" class="tp-affixes">暂无符文词条</div>
+              <div id="tp-bound-alert" class="tp-bound-alert hidden">🌿 已被藤蔓捆绑 · 击杀萨满立刻解绑</div>
             </div>
             <div class="tp-action-col">
               <div id="tp-lock-hint" class="tp-lock-hint hidden">合成至 4 阶解锁独立随机强化</div>
@@ -104,11 +111,11 @@
             <div class="eyebrow">AI SLOP GAMES #02</div>
             <h1>旋刃宠防线</h1>
             <p class="subtitle">
-              单轨奇幻塔防！旋刃切碎怪潮掉钻、打爆沿途宠物蛋孵化参战；<br />
-              拖拽换位合成升阶，<strong>4 阶解锁单塔符文强化</strong>与 <strong>4+4 变异/稳健进化</strong>！
+              分叉双路 + 高低差奇幻塔防！清波赏金与精英/Boss 赚钻，打爆沿途林藤宠蛋孵化参战；<br />
+              近战默认仅斩同层，<strong>4 阶符文强化</strong>与<strong>炎翼魔龙/圣翼龙王浮空跨层</strong>破局藤蔓萨满与冥符复活精英！
             </p>
             <div id="level-grid" class="level-grid"></div>
-            <div class="controls-tip">点选宠物查看/强化 · 拖拽换位或合成 · 键盘 P 暂停</div>
+            <div class="controls-tip">点选宠物查看高度/强化 · 拖拽换位或合成 · 4 技能无视高低差 · P 暂停</div>
           </div>
         </div>
 
@@ -117,7 +124,7 @@
           <div class="modal-card compact-card">
             <div class="eyebrow">PAUSED</div>
             <h2>战斗已暂停</h2>
-            <p class="subtitle">路径、旋刃、宠物蛋与技能冷却已完全冻结。</p>
+            <p class="subtitle">双路怪潮、旋刃、宠物蛋、萨满捆绑与技能冷却已完全冻结。</p>
             <div class="modal-actions">
               <button id="btn-resume" class="primary-btn" type="button">继续守卫</button>
               <button id="btn-pause-restart" class="secondary-btn" type="button">重开本关</button>
@@ -135,15 +142,15 @@
             <div class="evolve-choices">
               <button id="btn-evolve-mutation" class="evolve-btn evolve-mutation" type="button">
                 <span class="evo-badge">🔥 变异进化</span>
-                <strong class="evo-name">陨炎暴龙</strong>
+                <strong id="evo-mut-name" class="evo-name">炎翼魔龙</strong>
                 <span id="evo-chance" class="evo-chance">成功率 75%</span>
-                <span id="evo-mut-desc" class="evo-desc">成功：T5 + <strong>1.5× 攻击力</strong><br />失败：降为 T3 并返还 12💎</span>
+                <span id="evo-mut-desc" class="evo-desc">成功：T5 + <strong>1.5× 攻 + 🪽浮空跨层</strong><br />失败：降为 T3 并返还 12💎</span>
               </button>
               <button id="btn-evolve-safe" class="evolve-btn evolve-safe" type="button">
                 <span class="evo-badge">🌿 稳健进化</span>
-                <strong class="evo-name">翡翠巨灵</strong>
-                <span class="evo-chance">100% 必成</span>
-                <span class="evo-desc">稳步晋升下一阶标准战力<br />继承词条并重置本阶强化次数</span>
+                <strong id="evo-safe-name" class="evo-name">翡翠森卫</strong>
+                <span class="evo-chance">100% 稳健</span>
+                <span id="evo-safe-desc" class="evo-desc">稳步晋升下一阶标准战力<br />继承词条并重置本阶强化次数</span>
               </button>
             </div>
           </div>

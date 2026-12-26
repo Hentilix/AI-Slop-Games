@@ -23,7 +23,7 @@
       "status": "可玩 · 3关",
       "updated": "2026.12",
       "stack": "Canvas 2D · TypeScript · Web Audio",
-      "description": "手绘奇幻单轨旋刃塔防！旋转武器切碎怪潮掉钻、打爆沿途宠物蛋孵化参战；拖拽换位合成升阶，4 阶解锁单塔符文随机强化与 4+4 变异/稳健进化，搭配击退·减速·陨石·战吼四技能挑战三大关卡与关底 Boss。",
+      "description": "分叉双路 + 2D 高低差手绘奇幻旋刃塔防！近战默认仅斩同层、打爆沿途林藤宠蛋孵化合成，4 阶解锁单塔符文强化，炎翼魔龙/圣翼龙王获得浮空跨层打击；清波赏金与精英/Boss 控钻，搭配四技能迎战藤蔓萨满捆绑与冥符复活精英，挑战三大 12 波 Boss 关。",
       "controls": "点选宠物查看/强化 · 拖拽换位或合成 · 点击释放四技能 · P 暂停",
       "source": "灵感源自信息流旋转宠物塔防广告，去除虚假宣传与强制战败",
       "repo": "https://github.com/Hentilix/AI-Slop-Games/tree/main/games/02-spin-critter-defense"

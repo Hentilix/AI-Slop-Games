@@ -3,25 +3,65 @@
   "height": 750,
   "roadWidth": 44,
   "slotRadius": 24,
-  "enemyPath": [
-    { "x": 92, "y": 105 },
-    { "x": 490, "y": 105 },
-    { "x": 490, "y": 315 },
-    { "x": 110, "y": 315 },
-    { "x": 110, "y": 535 },
-    { "x": 485, "y": 535 },
-    { "x": 485, "y": 668 }
-  ],
+  "plateau": {
+    "x": 246,
+    "y": 44,
+    "width": 320,
+    "height": 440,
+    "cliffHeight": 28,
+    "sideSlope": {
+      "side": "west",
+      "width": 22
+    },
+    "entryStairs": {
+      "from": { "x": 184, "y": 92 },
+      "to": { "x": 254, "y": 92 }
+    },
+    "exitStairs": {
+      "from": { "x": 514, "y": 480 },
+      "to": { "x": 514, "y": 556 }
+    }
+  },
+  "routes": {
+    "upper": [
+      { "x": 78, "y": 92, "elevation": 0 },
+      { "x": 184, "y": 92, "elevation": 0 },
+      { "x": 254, "y": 92, "elevation": 1 },
+      { "x": 514, "y": 92, "elevation": 1 },
+      { "x": 514, "y": 242, "elevation": 1 },
+      { "x": 340, "y": 242, "elevation": 1 },
+      { "x": 340, "y": 396, "elevation": 1 },
+      { "x": 514, "y": 396, "elevation": 1 },
+      { "x": 514, "y": 480, "elevation": 0 },
+      { "x": 514, "y": 556, "elevation": 0 },
+      { "x": 472, "y": 556, "elevation": 0 },
+      { "x": 472, "y": 668, "elevation": 0 }
+    ],
+    "lower": [
+      { "x": 78, "y": 92, "elevation": 0 },
+      { "x": 184, "y": 92, "elevation": 0 },
+      { "x": 184, "y": 212, "elevation": 0 },
+      { "x": 82, "y": 212, "elevation": 0 },
+      { "x": 82, "y": 344, "elevation": 0 },
+      { "x": 176, "y": 344, "elevation": 0 },
+      { "x": 176, "y": 468, "elevation": 0 },
+      { "x": 86, "y": 468, "elevation": 0 },
+      { "x": 86, "y": 556, "elevation": 0 },
+      { "x": 472, "y": 556, "elevation": 0 },
+      { "x": 472, "y": 668, "elevation": 0 }
+    ]
+  },
   "slots": [
-    { "x": 215, "y": 165 },
-    { "x": 375, "y": 165 },
-    { "x": 235, "y": 255 },
-    { "x": 425, "y": 245 },
-    { "x": 175, "y": 385 },
-    { "x": 330, "y": 380 },
-    { "x": 255, "y": 472 },
-    { "x": 415, "y": 472 },
-    { "x": 415, "y": 608 }
+    { "x": 130, "y": 152, "elevation": 0 },
+    { "x": 138, "y": 278, "elevation": 0 },
+    { "x": 112, "y": 406, "elevation": 0 },
+    { "x": 276, "y": 616, "elevation": 0 },
+    { "x": 408, "y": 622, "elevation": 0 },
+    { "x": 352, "y": 167, "elevation": 1 },
+    { "x": 452, "y": 167, "elevation": 1 },
+    { "x": 428, "y": 319, "elevation": 1 },
+    { "x": 282, "y": 319, "elevation": 1 },
+    { "x": 402, "y": 452, "elevation": 1 }
   ],
-  "initialSlots": [0, 2]
+  "initialSlots": [0, 5]
 }

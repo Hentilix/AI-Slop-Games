@@ -131,6 +131,8 @@ function flushEvents(): void {
   for (const ev of events) {
     if (ev.type === 'petEnhanced') {
       hud.showEnhanceToast(ev);
+    } else if (ev.type === 'waveCleared') {
+      hud.showWaveBanner(ev);
     } else if (ev.type === 'evolutionResolved') {
       selectedPetId = ev.petId;
     } else if (ev.type === 'petMerged' && selectedPetId !== null) {
@@ -201,11 +203,25 @@ canvas.addEventListener('pointermove', (e) => {
     );
     if (moveDist < DRAG_THRESHOLD_PX) return;
 
+    const livePet = sim.state.pets.find((p) => p.id === pendingPointer!.pet.id);
+    if (!livePet || livePet.boundTicks > 0) {
+      if (livePet && livePet.boundTicks > 0) {
+        selectedPetId = livePet.id;
+        hud.showBoundToast();
+      }
+      if (canvas.hasPointerCapture(e.pointerId)) {
+        canvas.releasePointerCapture(e.pointerId);
+      }
+      pendingPointer = null;
+      dragState = null;
+      return;
+    }
+
     pendingPointer.isDragging = true;
     dragState = {
-      petId: pendingPointer.pet.id,
-      petTier: pendingPointer.pet.tier,
-      petVariant: pendingPointer.pet.variant,
+      petId: livePet.id,
+      petTier: livePet.tier,
+      petVariant: livePet.variant,
       pointerPos: world,
       hoverSlotId: renderer.hitTestSlot(world),
     };
@@ -243,6 +259,12 @@ function finishPointer(e: PointerEvent, commit: boolean): void {
   if (dropped) {
     selectedPetId = finishedDrag.petId;
     flushEvents();
+  } else {
+    const targetOccupant = sim.state.pets.find((p) => p.slotId === releaseSlotId);
+    const sourceLive = sim.state.pets.find((p) => p.id === finishedDrag.petId);
+    if ((targetOccupant && targetOccupant.boundTicks > 0) || (sourceLive && sourceLive.boundTicks > 0)) {
+      hud.showBoundToast();
+    }
   }
 }
 

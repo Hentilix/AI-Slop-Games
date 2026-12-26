@@ -1,21 +1,27 @@
 import {
   BENCH_Y,
   BLADE_INNER_RADIUS,
+  ELITE_REVIVE_TICKS,
   getPetEffectiveStats,
   MAP_HEIGHT,
+  SHAMAN_BIND_DURATION_TICKS,
   SKILL_SPECS,
   VIEWBOX_HEIGHT,
   VIEWBOX_WIDTH,
 } from '../config/constants.ts';
 import type {
+  Elevation,
   Enemy,
   GameEvent,
   GameState,
   LevelConfig,
+  PathWaypoint,
   Pet,
   PetEgg,
   PetVariant,
+  PlateauConfig,
   Point,
+  RouteId,
 } from '../sim/types.ts';
 import {
   createAssetAtlas,
@@ -55,7 +61,10 @@ interface BurstEffect {
     | 'critSpark'
     | 'enhanceOk'
     | 'enhanceMut'
-    | 'enhanceFail';
+    | 'enhanceFail'
+    | 'vineBind'
+    | 'revivePulse'
+    | 'reviveBurst';
   x: number;
   y: number;
   radius: number;
@@ -76,13 +85,22 @@ interface PolySegment {
 const BENCH_SLOT_Y = BENCH_Y;
 const SLOT_HIT_PADDING = 20;
 
+function isPointOnPlateau(x: number, y: number, plateau: PlateauConfig): boolean {
+  return (
+    x >= plateau.x &&
+    x <= plateau.x + plateau.width &&
+    y >= plateau.y &&
+    y <= plateau.y + plateau.height
+  );
+}
+
 export class GameRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly atlas: AssetAtlas;
 
   private level: LevelConfig | null = null;
-  private pathSegments: PolySegment[] = [];
+  private pathSegmentsByRoute: Record<RouteId, PolySegment[]> = { upper: [], lower: [] };
   private proceduralMapCanvas: HTMLCanvasElement | null = null;
   private proceduralMapLevelId: number | null = null;
 
@@ -146,7 +164,10 @@ export class GameRenderer {
     this.level = level;
     this.floatingTexts = [];
     this.bursts = [];
-    this.pathSegments = this.buildPathSegments(level.enemyPath);
+    this.pathSegmentsByRoute = {
+      upper: this.buildPathSegments(level.routes.upper),
+      lower: this.buildPathSegments(level.routes.lower),
+    };
 
     if (!level.hasHandPaintedMap && this.proceduralMapLevelId !== level.id) {
       this.proceduralMapCanvas = this.renderProceduralMap(level);
@@ -240,7 +261,7 @@ export class GameRenderer {
             });
           } else {
             this.pushText({
-              x: ev.x + (ev.targetId % 3 - 1) * 7,
+              x: ev.x + ((ev.targetId % 3) - 1) * 7,
               y: ev.y - 16,
               vy: -36,
               text: `${ev.damage}`,
@@ -254,16 +275,112 @@ export class GameRenderer {
           break;
 
         case 'enemyKilled':
+          if (ev.reward > 0) {
+            this.pushText({
+              x: ev.x,
+              y: ev.y - 28,
+              vy: -42,
+              text: `+${ev.reward}💎`,
+              color: '#7dd3fc',
+              stroke: '#0c4a6e',
+              size: ev.kind === 'boss' ? 20 : 15,
+              ttl: 0.95,
+              isCrit: ev.kind === 'boss',
+            });
+          }
+          break;
+
+        case 'waveCleared':
+          this.pushText({
+            x: VIEWBOX_WIDTH * 0.5,
+            y: 120,
+            vy: -24,
+            text: `第 ${ev.wave} 波清空 +${ev.reward}💎`,
+            color: '#fef08a',
+            stroke: '#451a03',
+            size: 19,
+            ttl: 1.45,
+            isCrit: true,
+          });
+          break;
+
+        case 'towerBound':
+          this.bursts.push({
+            kind: 'vineBind',
+            x: ev.x,
+            y: ev.y,
+            radius: 44,
+            age: 0,
+            ttl: 0.55,
+          });
           this.pushText({
             x: ev.x,
-            y: ev.y - 28,
-            vy: -42,
-            text: `+${ev.reward}💎`,
-            color: '#7dd3fc',
-            stroke: '#0c4a6e',
-            size: ev.kind === 'boss' ? 20 : 14,
-            ttl: 0.9,
+            y: ev.y - 34,
+            vy: -32,
+            text: '🌿 藤蔓捆绑!',
+            color: '#d8b4fe',
+            stroke: '#14532d',
+            size: 14,
+            ttl: 0.95,
             isCrit: false,
+          });
+          break;
+
+        case 'towerUnbound':
+          this.pushText({
+            x: ev.x,
+            y: ev.y - 30,
+            vy: -36,
+            text: ev.reason === 'caster_killed' ? '✨ 斩杀解绑!' : '🌿 捆绑解除',
+            color: '#bbf7d0',
+            stroke: '#14532d',
+            size: 14,
+            ttl: 0.85,
+            isCrit: false,
+          });
+          break;
+
+        case 'enemyReviving':
+          this.bursts.push({
+            kind: 'revivePulse',
+            x: ev.x,
+            y: ev.y,
+            radius: 48,
+            age: 0,
+            ttl: 0.78,
+          });
+          this.pushText({
+            x: ev.x,
+            y: ev.y - 34,
+            vy: -26,
+            text: '🔮 冥符复活中…',
+            color: '#e9d5ff',
+            stroke: '#3b0764',
+            size: 14,
+            ttl: 0.95,
+            isCrit: false,
+          });
+          break;
+
+        case 'enemyRevived':
+          this.bursts.push({
+            kind: 'reviveBurst',
+            x: ev.x,
+            y: ev.y,
+            radius: 56,
+            age: 0,
+            ttl: 0.62,
+          });
+          this.pushText({
+            x: ev.x,
+            y: ev.y - 36,
+            vy: -40,
+            text: '⚡ 复活狂暴!',
+            color: '#f5d0fe',
+            stroke: '#581c87',
+            size: 16,
+            ttl: 1.05,
+            isCrit: true,
           });
           break;
 
@@ -348,7 +465,7 @@ export class GameRenderer {
             vy: -40,
             text:
               ev.outcome === 'mutation_success'
-                ? `🔥 变异成功 T${ev.tier}!`
+                ? `🔥 浮空变异 T${ev.tier}!`
                 : ev.outcome === 'safe'
                   ? `🌿 稳健进化 T${ev.tier}!`
                   : `💨 变异失败 +${ev.refund}💎`,
@@ -443,22 +560,22 @@ export class GameRenderer {
     // Layer 1: Map background (0..600 x 0..750)
     this.drawMapLayer(ctx);
 
-    // Layer 2: Slot indicators, drag targets, and selected tower range/ring
+    // Layer 2: Slot elevation badges, drag targets, and elevation-aware range rings
     this.drawSlotInteractionLayer(ctx, state, drag, selectedPetId);
 
-    // Layer 3: Ground status effects (slow frost, frenzy aura, knockback shockwave)
+    // Layer 3: Ground status effects (slow frost, frenzy aura, shaman vine tethers)
     this.drawGroundEffectsLayer(ctx, state);
 
     // Layer 4: Wooden fantasy bench deck (0..600 x 750..860)
     this.drawBenchLayer(ctx, state, drag, selectedPetId);
 
-    // Layer 5: Entities & real-time Canvas 2D spinning blades / trails
+    // Layer 5: Entities, bound thorns, reviving circles & spinning blades
     this.drawEntitiesAndBladesLayer(ctx, state, drag);
 
     // Layer 6: Active drag ghost & meteor aiming reticle
     this.drawOverlayInteractionLayer(ctx, state, drag, meteorAim);
 
-    // Layer 7: Bursts, crit sparks, and floating damage/diamond texts
+    // Layer 7: Bursts, crit sparks, and floating texts
     this.drawVfxAndTextsLayer(ctx);
 
     ctx.restore();
@@ -493,7 +610,6 @@ export class GameRenderer {
       if (mapImg) {
         ctx.drawImage(mapImg, 0, 0, VIEWBOX_WIDTH, MAP_HEIGHT);
       } else {
-        // Warm fantasy parchment loading backdrop until WebP finishes decoding
         const grad = ctx.createLinearGradient(0, 0, 0, MAP_HEIGHT);
         grad.addColorStop(0, '#6e9a54');
         grad.addColorStop(1, '#588241');
@@ -526,17 +642,146 @@ export class GameRenderer {
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
+    for (const route of [level.routes.lower, level.routes.upper]) {
+      ctx.beginPath();
+      route.forEach((p, idx) => {
+        if (idx === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      });
+      ctx.strokeStyle = '#9c7853';
+      ctx.lineWidth = level.roadWidth + 8;
+      ctx.stroke();
+      ctx.strokeStyle = '#d3b289';
+      ctx.lineWidth = level.roadWidth;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawElevationAwareRangeRing(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    slotElevation: Elevation,
+    orbitRadius: number,
+    canCrossElevation: boolean,
+  ): void {
+    if (!this.level) return;
+
+    if (canCrossElevation) {
+      // Floating cross-elevation pet (T5 mutation / T6): radiant violet-gold dual penetrating halo
+      ctx.save();
+      const grad = ctx.createRadialGradient(cx, cy, 16, cx, cy, orbitRadius);
+      grad.addColorStop(0, 'rgba(250, 204, 21, 0.05)');
+      grad.addColorStop(0.75, 'rgba(192, 132, 252, 0.14)');
+      grad.addColorStop(1, 'rgba(250, 204, 21, 0.22)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, orbitRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Outer solid warm-gold ring
+      ctx.beginPath();
+      ctx.arc(cx, cy, orbitRadius, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.92)';
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+
+      // Inner rotating violet dashed penetrating ring
+      ctx.beginPath();
+      ctx.arc(cx, cy, orbitRadius - 5, 0, Math.PI * 2);
+      ctx.setLineDash([9, 5]);
+      ctx.lineDashOffset = -this.animTime * 28;
+      ctx.strokeStyle = 'rgba(216, 180, 254, 0.92)';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Small floating cross-elevation callout pill
+      const ly = Math.max(20, cy - orbitRadius - 10);
+      ctx.font = '800 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#3b0764';
+      ctx.strokeText('🪽 浮空跨层 · 双路通吃', cx, ly);
+      ctx.fillStyle = '#f5d0fe';
+      ctx.fillText('🪽 浮空跨层 · 双路通吃', cx, ly);
+      ctx.restore();
+      return;
+    }
+
+    // Same-elevation pet: split range perimeter into reachable solid gold arcs vs cross-elevation dashed blind arcs
+    const plateau = this.level.plateau;
+    const samples = 96;
+    const step = (Math.PI * 2) / samples;
+    let blindSumX = 0;
+    let blindSumY = 0;
+    let blindCount = 0;
+
+    ctx.save();
+    // Subtle same-elevation fill clipped to plateau or non-plateau
+    ctx.save();
     ctx.beginPath();
-    level.enemyPath.forEach((p, idx) => {
-      if (idx === 0) ctx.moveTo(p.x, p.y);
-      else ctx.lineTo(p.x, p.y);
-    });
-    ctx.strokeStyle = '#9c7853';
-    ctx.lineWidth = level.roadWidth + 8;
-    ctx.stroke();
-    ctx.strokeStyle = '#d3b289';
-    ctx.lineWidth = level.roadWidth;
-    ctx.stroke();
+    ctx.arc(cx, cy, orbitRadius, 0, Math.PI * 2);
+    ctx.clip();
+
+    if (slotElevation === 1) {
+      // Opposite elevation (e0 valley) blind fill across whole circle, then overwrite plateau with warm gold
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.11)';
+      ctx.fillRect(cx - orbitRadius, cy - orbitRadius, orbitRadius * 2, orbitRadius * 2);
+      ctx.clearRect(0, 0, 0, 0);
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.14)';
+      ctx.fillRect(plateau.x, plateau.y, plateau.width, plateau.height);
+    } else {
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.10)';
+      ctx.fillRect(cx - orbitRadius, cy - orbitRadius, orbitRadius * 2, orbitRadius * 2);
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.14)';
+      ctx.fillRect(plateau.x, plateau.y, plateau.width, plateau.height);
+    }
+    ctx.restore();
+
+    // Draw perimeter arcs classified by elevation match
+    for (let i = 0; i < samples; i += 1) {
+      const a0 = i * step;
+      const a1 = (i + 1) * step;
+      const aMid = (a0 + a1) * 0.5;
+      const mx = cx + Math.cos(aMid) * orbitRadius;
+      const my = cy + Math.sin(aMid) * orbitRadius;
+      const ptElev: Elevation = isPointOnPlateau(mx, my, plateau) ? 1 : 0;
+      const reachable = ptElev === slotElevation;
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, orbitRadius, a0, a1 + 0.012);
+      if (reachable) {
+        ctx.setLineDash([]);
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.9)';
+        ctx.lineWidth = 2.6;
+      } else {
+        ctx.setLineDash([5, 5]);
+        ctx.strokeStyle = 'rgba(248, 113, 113, 0.85)';
+        ctx.lineWidth = 2.2;
+        blindSumX += mx;
+        blindSumY += my;
+        blindCount += 1;
+      }
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    if (blindCount >= 6) {
+      const bx = Math.max(46, Math.min(VIEWBOX_WIDTH - 46, blindSumX / blindCount));
+      const by = Math.max(20, Math.min(MAP_HEIGHT - 16, blindSumY / blindCount));
+      ctx.font = '800 10.5px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#450a0a';
+      ctx.strokeText('跨层盲区', bx, by);
+      ctx.fillStyle = '#fecaca';
+      ctx.fillText('跨层盲区', bx, by);
+    }
+
     ctx.restore();
   }
 
@@ -556,44 +801,85 @@ export class GameRenderer {
       const occupant = state.pets.find((p) => p.slotId === i) ?? null;
       const isSelected = occupant !== null && occupant.id === selectedPetId;
       const isHovered = drag !== null && drag.hoverSlotId === i;
+      const isOccupantBound = occupant !== null && occupant.boundTicks > 0;
 
-      // Subtle golden sheen on empty slots so players spot buildable pads without obscuring hand-painted stone
+      // Subtle elevation indicator micro-badge at bottom rim of each stone pad
+      ctx.save();
+      const isHigh = slot.elevation === 1;
+      const badgeY = slot.y + this.level.slotRadius + 2;
+      ctx.fillStyle = isHigh ? 'rgba(120, 53, 15, 0.78)' : 'rgba(30, 58, 95, 0.72)';
+      ctx.strokeStyle = isHigh ? '#fde68a' : '#bae6fd';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(slot.x - 13, badgeY - 7, 26, 13, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = isHigh ? '#fef08a' : '#e0f2fe';
+      ctx.font = '900 8.5px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(isHigh ? '▲高' : '▼谷', slot.x, badgeY);
+      ctx.restore();
+
+      // Subtle golden sheen on empty slots
       if (!occupant) {
         const pulse = 0.22 + 0.1 * Math.sin(this.animTime * 2.4 + i);
         ctx.save();
         ctx.beginPath();
         ctx.arc(slot.x, slot.y, this.level.slotRadius - 1, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(254, 240, 138, ${pulse.toFixed(3)})`;
+        ctx.strokeStyle = isHigh
+          ? `rgba(254, 240, 138, ${(pulse + 0.08).toFixed(3)})`
+          : `rgba(186, 230, 253, ${pulse.toFixed(3)})`;
         ctx.lineWidth = 2;
         ctx.stroke();
         ctx.restore();
       }
 
-      // Selected pet range circle & rotating warm gold halo
-      if (isSelected && occupant) {
+      // Selected pet elevation-aware range ring & highlight halo
+      if (isSelected && occupant && !drag) {
         const stats = getPetEffectiveStats(occupant, frenzyActive);
+        this.drawElevationAwareRangeRing(
+          ctx,
+          slot.x,
+          slot.y,
+          slot.elevation,
+          stats.orbitRadius,
+          stats.canCrossElevation,
+        );
         ctx.save();
         ctx.beginPath();
-        ctx.arc(slot.x, slot.y, stats.orbitRadius, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(250, 204, 21, 0.08)';
-        ctx.fill();
-        ctx.setLineDash([8, 6]);
-        ctx.lineDashOffset = -this.animTime * 22;
-        ctx.strokeStyle = 'rgba(253, 224, 71, 0.85)';
-        ctx.lineWidth = 2.2;
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        ctx.beginPath();
         ctx.arc(slot.x, slot.y, this.level.slotRadius + 5, 0, Math.PI * 2);
-        ctx.strokeStyle = '#fde047';
+        ctx.strokeStyle = stats.canCrossElevation ? '#e879f9' : '#fde047';
         ctx.lineWidth = 3.2;
         ctx.stroke();
         ctx.restore();
       }
 
-      // Drag target highlight (green empty / gold merge / sky swap)
+      // Drag target highlight (red forbidden on bound slot / green empty / gold merge / sky swap)
       if (drag && draggedPet && draggedPet.slotId !== i) {
+        if (isOccupantBound) {
+          if (isHovered) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(slot.x, slot.y, this.level.slotRadius + 7, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(220, 38, 38, 0.28)';
+            ctx.fill();
+            ctx.strokeStyle = '#ef4444';
+            ctx.lineWidth = 3.8;
+            ctx.stroke();
+            // Red forbidden slash icon
+            ctx.beginPath();
+            ctx.arc(slot.x, slot.y, 16, 0, Math.PI * 2);
+            ctx.moveTo(slot.x - 11, slot.y - 11);
+            ctx.lineTo(slot.x + 11, slot.y + 11);
+            ctx.strokeStyle = '#fca5a5';
+            ctx.lineWidth = 3.2;
+            ctx.stroke();
+            ctx.restore();
+          }
+          continue;
+        }
+
         const isSameTier = occupant !== null && occupant.tier === draggedPet.tier;
         const isSwap = occupant !== null && occupant.tier !== draggedPet.tier;
         let strokeColor = 'rgba(74, 222, 128, 0.65)';
@@ -605,6 +891,18 @@ export class GameRenderer {
         } else if (isSwap) {
           strokeColor = 'rgba(56, 189, 248, 0.72)';
           fillColor = 'rgba(56, 189, 248, 0.14)';
+        }
+
+        if (isHovered) {
+          const previewStats = getPetEffectiveStats(draggedPet, frenzyActive);
+          this.drawElevationAwareRangeRing(
+            ctx,
+            slot.x,
+            slot.y,
+            slot.elevation,
+            previewStats.orbitRadius,
+            previewStats.canCrossElevation,
+          );
         }
 
         if (isHovered || isSameTier) {
@@ -656,12 +954,12 @@ export class GameRenderer {
       ctx.restore();
     }
 
-    // 2. Frenzy war-banner golden pulsing rings under every deployed pet
+    // 2. Frenzy war-banner golden pulsing rings under active deployed pets
     if (state.activeEffects.frenzyTicks > 0) {
       ctx.save();
       const pulse = 0.55 + 0.35 * Math.sin(this.animTime * 11);
       for (const pet of state.pets) {
-        if (pet.slotId === null) continue;
+        if (pet.slotId === null || pet.boundTicks > 0) continue;
         const slot = this.level.slots[pet.slotId];
         const r = this.level.slotRadius + 8 + Math.sin(this.animTime * 9 + pet.id) * 3;
         const ringGrad = ctx.createRadialGradient(slot.x, slot.y, 6, slot.x, slot.y, r + 10);
@@ -680,12 +978,68 @@ export class GameRenderer {
         ctx.stroke();
       }
 
-      // Warm golden-crimson border glow
       ctx.strokeStyle = `rgba(251, 191, 36, ${(0.45 * pulse).toFixed(3)})`;
       ctx.lineWidth = 6;
       ctx.strokeRect(3, 3, VIEWBOX_WIDTH - 6, MAP_HEIGHT - 6);
       ctx.restore();
     }
+
+    // 3. Shaman green-purple vine tether beams linking active shaman casters to bound towers
+    for (const pet of state.pets) {
+      if (pet.slotId === null || pet.boundTicks <= 0 || pet.boundByEnemyId === null) continue;
+      const caster = state.enemies.find((e) => e.id === pet.boundByEnemyId);
+      if (!caster) continue;
+      const slot = this.level.slots[pet.slotId];
+      this.drawVineTether(ctx, caster.x, caster.y - 6, slot.x, slot.y);
+    }
+  }
+
+  private drawVineTether(
+    ctx: CanvasRenderingContext2D,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+  ): void {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len = Math.max(1, Math.hypot(dx, dy));
+    const nx = -dy / len;
+    const ny = dx / len;
+    const wave = Math.sin(this.animTime * 7) * 10;
+
+    const cx = (x0 + x1) * 0.5 + nx * wave;
+    const cy = (y0 + y1) * 0.5 + ny * wave;
+
+    ctx.save();
+    // Outer arcane violet glow
+    ctx.strokeStyle = 'rgba(168, 85, 247, 0.55)';
+    ctx.lineWidth = 7;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.quadraticCurveTo(cx, cy, x1, y1);
+    ctx.stroke();
+
+    // Inner dark emerald thorny vine
+    ctx.strokeStyle = '#15803d';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.quadraticCurveTo(cx, cy, x1, y1);
+    ctx.stroke();
+
+    // Flowing glowing rune pulses along tether
+    ctx.setLineDash([7, 11]);
+    ctx.lineDashOffset = -this.animTime * 42;
+    ctx.strokeStyle = '#86efac';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.quadraticCurveTo(cx, cy, x1, y1);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
   }
 
   private drawBenchLayer(
@@ -695,7 +1049,6 @@ export class GameRenderer {
     selectedPetId: number | null,
   ): void {
     ctx.save();
-    // Wooden oak deck background
     const woodGrad = ctx.createLinearGradient(0, MAP_HEIGHT, 0, VIEWBOX_HEIGHT);
     woodGrad.addColorStop(0, '#5c3c24');
     woodGrad.addColorStop(0.12, '#4c301c');
@@ -703,7 +1056,6 @@ export class GameRenderer {
     ctx.fillStyle = woodGrad;
     ctx.fillRect(0, MAP_HEIGHT, VIEWBOX_WIDTH, VIEWBOX_HEIGHT - MAP_HEIGHT);
 
-    // Subtle wood plank seams
     ctx.strokeStyle = 'rgba(28, 16, 8, 0.45)';
     ctx.lineWidth = 1.5;
     for (const y of [768, 796, 826, 850]) {
@@ -713,13 +1065,11 @@ export class GameRenderer {
       ctx.stroke();
     }
 
-    // Gold-trimmed top railing separating battlefield from bench
     ctx.fillStyle = '#2a180d';
     ctx.fillRect(0, MAP_HEIGHT, VIEWBOX_WIDTH, 5);
     ctx.fillStyle = '#d9a441';
     ctx.fillRect(0, MAP_HEIGHT + 4, VIEWBOX_WIDTH, 2.5);
 
-    // Recessed wooden tray
     ctx.fillStyle = 'rgba(26, 15, 8, 0.42)';
     ctx.strokeStyle = '#8b5e34';
     ctx.lineWidth = 2;
@@ -728,7 +1078,6 @@ export class GameRenderer {
     ctx.fill();
     ctx.stroke();
 
-    // Brass corner rivets
     ctx.fillStyle = '#e6b85c';
     for (const [rx, ry] of [
       [28, MAP_HEIGHT + 24],
@@ -756,7 +1105,6 @@ export class GameRenderer {
         const isDraggingThis = drag?.petId === pet.id;
         const isSelected = pet.id === selectedPetId;
 
-        // Individual wooden coaster under each bench pet
         ctx.fillStyle = isSelected ? 'rgba(250, 204, 21, 0.25)' : 'rgba(255, 244, 214, 0.08)';
         ctx.strokeStyle = isSelected ? '#fde047' : 'rgba(217, 164, 65, 0.45)';
         ctx.lineWidth = isSelected ? 2.6 : 1.5;
@@ -784,18 +1132,18 @@ export class GameRenderer {
     const frenzyActive = state.activeEffects.frenzyTicks > 0;
     const slowActive = state.activeEffects.slowTicks > 0;
 
-    // 1. Pet eggs on track
+    // 1. Pet eggs on both tracks
     for (const egg of state.eggs) {
       this.drawEgg(ctx, egg);
     }
 
-    // 2. Enemies sorted back-to-front by Y for natural depth overlap
-    const sortedEnemies = [...state.enemies].sort((a, b) => a.y - b.y);
+    // 2. Enemies sorted back-to-front by elevation then Y for natural depth overlap
+    const sortedEnemies = [...state.enemies].sort((a, b) => a.elevation - b.elevation || a.y - b.y);
     for (const enemy of sortedEnemies) {
       this.drawEnemy(ctx, enemy, slowActive);
     }
 
-    // 3. Deployed pets (bodies first, then blades & arcs on top so weapons read crisply)
+    // 3. Deployed pets (bodies + bound vines, then blades & arcs on top)
     const deployedPets = state.pets.filter((p) => p.slotId !== null);
     for (const pet of deployedPets) {
       const slot = this.level.slots[pet.slotId!];
@@ -803,6 +1151,9 @@ export class GameRenderer {
       ctx.save();
       if (isDraggingThis) ctx.globalAlpha = 0.32;
       this.drawPetSprite(ctx, pet, slot.x, slot.y, pet.tier >= 5 ? 64 : 56);
+      if (pet.boundTicks > 0) {
+        this.drawBoundVineOverlay(ctx, pet, slot.x, slot.y);
+      }
       ctx.restore();
     }
 
@@ -811,9 +1162,65 @@ export class GameRenderer {
       const isDraggingThis = drag?.petId === pet.id;
       ctx.save();
       if (isDraggingThis) ctx.globalAlpha = 0.25;
-      this.drawSpinningBlades(ctx, pet, slot.x, slot.y, frenzyActive);
+      else if (pet.boundTicks > 0) ctx.globalAlpha = 0.42;
+      this.drawSpinningBlades(ctx, pet, slot.x, slot.y, frenzyActive && pet.boundTicks === 0);
       ctx.restore();
     }
+  }
+
+  private drawBoundVineOverlay(
+    ctx: CanvasRenderingContext2D,
+    pet: Pet,
+    cx: number,
+    cy: number,
+  ): void {
+    const ratio = Math.max(0, Math.min(1, pet.boundTicks / SHAMAN_BIND_DURATION_TICKS));
+    const ringR = 29;
+
+    ctx.save();
+    // Dark green-purple thorny entanglement arcs wrapping the tower
+    ctx.strokeStyle = '#14532d';
+    ctx.lineWidth = 4.2;
+    for (const offset of [-10, 0, 10]) {
+      ctx.beginPath();
+      ctx.moveTo(cx - 22, cy + offset - 6);
+      ctx.quadraticCurveTo(cx, cy + offset + 10, cx + 22, cy + offset - 4);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = '#4ade80';
+    ctx.lineWidth = 1.6;
+    for (const offset of [-10, 0, 10]) {
+      ctx.beginPath();
+      ctx.moveTo(cx - 20, cy + offset - 6);
+      ctx.quadraticCurveTo(cx, cy + offset + 8, cx + 20, cy + offset - 4);
+      ctx.stroke();
+    }
+
+    // Countdown lock ring
+    ctx.beginPath();
+    ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(20, 83, 45, 0.55)';
+    ctx.lineWidth = 4.5;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, ringR, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * ratio);
+    ctx.strokeStyle = '#c084fc';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // Crisp remaining seconds lock pill above tower
+    const secText = `🔒 ${(pet.boundTicks / 60).toFixed(1)}s`;
+    ctx.font = '900 10.5px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#14532d';
+    ctx.strokeText(secText, cx, cy - 34);
+    ctx.fillStyle = '#e9d5ff';
+    ctx.fillText(secText, cx, cy - 34);
+    ctx.restore();
   }
 
   private drawEgg(ctx: CanvasRenderingContext2D, egg: PetEgg): void {
@@ -823,7 +1230,6 @@ export class GameRenderer {
     const size = 44;
 
     ctx.save();
-    // Ground contact shadow
     ctx.fillStyle = 'rgba(30, 20, 10, 0.32)';
     ctx.beginPath();
     ctx.ellipse(egg.x, egg.y + 15, 15, 6, 0, 0, Math.PI * 2);
@@ -850,7 +1256,6 @@ export class GameRenderer {
       ctx.stroke();
     }
 
-    // Hand-drawn progressive cracks as HP drops
     const hpRatio = egg.hp / Math.max(1, egg.maxHp);
     if (hpRatio < 0.78) {
       ctx.strokeStyle = hpRatio < 0.35 ? '#fde047' : '#3b2414';
@@ -873,7 +1278,6 @@ export class GameRenderer {
 
     ctx.restore();
 
-    // Egg HP bar (warm gold fill)
     this.drawHealthBar(ctx, egg.x, egg.y - 25, 34, 5, hpRatio, '#facc15', '#451a03');
   }
 
@@ -881,22 +1285,96 @@ export class GameRenderer {
     const key = getEnemyAssetKey(enemy.kind);
     const img = this.atlas.images[key];
     const flashCanvas = this.atlas.whiteFlashes[key];
-    const facing = this.getPathHorizontalDir(enemy.distance);
-    const walkFreq = slowActive ? 4.5 : enemy.kind === 'runner' ? 13 : 8.5;
-    const bob = Math.abs(Math.sin(this.animTime * walkFreq + enemy.id * 1.3)) * (enemy.kind === 'boss' ? 3 : 2.5);
+    const facing = this.getPathHorizontalDir(enemy.routeId, enemy.distance);
+    const isReviving = enemy.reviveState === 'reviving';
+    const isRevived = enemy.reviveState === 'revived';
+    const walkFreq = isReviving ? 0 : slowActive ? 4.5 : enemy.kind === 'runner' || isRevived ? 13 : 8.5;
+    const bob =
+      isReviving
+        ? 0
+        : Math.abs(Math.sin(this.animTime * walkFreq + enemy.id * 1.3)) * (enemy.kind === 'boss' ? 3 : 2.5);
     const size =
       enemy.kind === 'boss'
         ? 82
         : enemy.kind === 'elite'
-          ? 62
+          ? 64
           : enemy.kind === 'shield'
             ? 56
-            : enemy.kind === 'runner'
-              ? 52
-              : 48;
+            : enemy.kind === 'shaman'
+              ? 56
+              : enemy.kind === 'runner'
+                ? 52
+                : 48;
+
+    // Reviving 48-tick arcane purple ritual circle & progress ring UNDER the elite
+    if (isReviving) {
+      const prog = 1 - Math.max(0, Math.min(1, enemy.reviveTicks / ELITE_REVIVE_TICKS));
+      ctx.save();
+      const aura = ctx.createRadialGradient(enemy.x, enemy.y, 4, enemy.x, enemy.y, 38);
+      aura.addColorStop(0, 'rgba(216, 180, 254, 0.55)');
+      aura.addColorStop(0.7, 'rgba(147, 51, 234, 0.35)');
+      aura.addColorStop(1, 'rgba(88, 28, 135, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(enemy.x, enemy.y, 38, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Rotating arcane rune ring
+      ctx.translate(enemy.x, enemy.y + 8);
+      ctx.scale(1, 0.52);
+      ctx.rotate(this.animTime * 4.2);
+      ctx.strokeStyle = '#e879f9';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, 30, 0, Math.PI * 2);
+      ctx.stroke();
+      for (let i = 0; i < 6; i += 1) {
+        const ang = (i * Math.PI) / 3;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(ang) * 14, Math.sin(ang) * 14);
+        ctx.lineTo(Math.cos(ang) * 30, Math.sin(ang) * 30);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Circular charge progress ring around elite
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(enemy.x, enemy.y, 31, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * prog);
+      ctx.strokeStyle = '#f0abfc';
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Revived second-form purple flame aura
+    if (isRevived) {
+      ctx.save();
+      const pulse = 0.65 + 0.35 * Math.sin(this.animTime * 14 + enemy.id);
+      const flameGrad = ctx.createRadialGradient(enemy.x, enemy.y - 4, 6, enemy.x, enemy.y - 4, size * 0.62);
+      flameGrad.addColorStop(0, `rgba(240, 171, 252, ${(0.5 * pulse).toFixed(3)})`);
+      flameGrad.addColorStop(0.6, `rgba(147, 51, 234, ${(0.38 * pulse).toFixed(3)})`);
+      flameGrad.addColorStop(1, 'rgba(88, 28, 135, 0)');
+      ctx.fillStyle = flameGrad;
+      ctx.beginPath();
+      ctx.arc(enemy.x, enemy.y - 4, size * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Dancing violet flame wisps
+      ctx.fillStyle = 'rgba(232, 121, 249, 0.78)';
+      for (let i = 0; i < 4; i += 1) {
+        const ang = this.animTime * 5 + i * (Math.PI * 0.5);
+        const fx = enemy.x + Math.cos(ang) * 18;
+        const fy = enemy.y - 8 + Math.sin(ang * 1.4) * 12;
+        ctx.beginPath();
+        ctx.arc(fx, fy, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
 
     ctx.save();
-    // Contact shadow
     ctx.fillStyle = 'rgba(24, 16, 10, 0.36)';
     ctx.beginPath();
     ctx.ellipse(
@@ -914,16 +1392,18 @@ export class GameRenderer {
     if (facing < 0) {
       ctx.scale(-1, 1);
     }
+    if (isReviving) {
+      ctx.globalAlpha = 0.58 + 0.25 * Math.sin(this.animTime * 22);
+    }
 
     if (img) {
       ctx.drawImage(img, -size * 0.5, -size * 0.54, size, size);
-      if (enemy.hitFlash > 0 && flashCanvas) {
+      if (enemy.hitFlash > 0 && flashCanvas && !isReviving) {
         ctx.globalAlpha = Math.min(1, enemy.hitFlash / 0.14);
         ctx.drawImage(flashCanvas, -size * 0.5, -size * 0.54, size, size);
         ctx.globalAlpha = 1;
       }
-      if (slowActive) {
-        // Subtle frost sheen over slowed enemies
+      if (slowActive && !isReviving) {
         ctx.fillStyle = 'rgba(56, 189, 248, 0.24)';
         ctx.beginPath();
         ctx.arc(0, 0, size * 0.36, 0, Math.PI * 2);
@@ -938,7 +1418,7 @@ export class GameRenderer {
     ctx.restore();
 
     // Armor badge for shielded / armored enemies
-    if (enemy.armor > 0) {
+    if (enemy.armor > 0 && !isReviving) {
       const bx = enemy.x + size * 0.32;
       const by = enemy.y - size * 0.22;
       ctx.save();
@@ -957,7 +1437,40 @@ export class GameRenderer {
       ctx.restore();
     }
 
-    // Health bar
+    // Revive-ready purple rune sigil badge on unrevived elites
+    if (enemy.reviveState === 'ready') {
+      const rx = enemy.x - size * 0.32;
+      const ry = enemy.y - size * 0.26;
+      ctx.save();
+      ctx.fillStyle = '#581c87';
+      ctx.strokeStyle = '#f0abfc';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(rx, ry, 8.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fae8ff';
+      ctx.font = '900 10px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('✦', rx, ry + 0.5);
+      ctx.restore();
+    }
+
+    // Health bar or Reviving status label
+    if (isReviving) {
+      ctx.save();
+      ctx.font = '900 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#3b0764';
+      ctx.strokeText('冥符复活…', enemy.x, enemy.y - size * 0.56);
+      ctx.fillStyle = '#f5d0fe';
+      ctx.fillText('冥符复活…', enemy.x, enemy.y - size * 0.56);
+      ctx.restore();
+      return;
+    }
+
     const hpRatio = enemy.hp / Math.max(1, enemy.maxHp);
     if (enemy.kind === 'boss') {
       this.drawHealthBar(ctx, enemy.x, enemy.y - 46, 72, 8, hpRatio, '#f59e0b', '#271306');
@@ -972,7 +1485,14 @@ export class GameRenderer {
       ctx.restore();
     } else {
       const barW = enemy.kind === 'elite' ? 46 : 34;
-      const barColor = enemy.kind === 'elite' ? '#c084fc' : '#ef4444';
+      const barColor =
+        enemy.kind === 'elite'
+          ? isRevived
+            ? '#e879f9'
+            : '#c084fc'
+          : enemy.kind === 'shaman'
+            ? '#34d399'
+            : '#ef4444';
       this.drawHealthBar(ctx, enemy.x, enemy.y - size * 0.52, barW, 5, hpRatio, barColor, '#271306');
     }
   }
@@ -987,38 +1507,65 @@ export class GameRenderer {
     const key = getPetAssetKey(pet.tier, pet.variant);
     const img = this.atlas.images[key];
     const hasEnhance = pet.enhancements.totalSuccesses > 0;
-    const isHighEnhance = pet.enhancements.totalSuccesses >= 2 || pet.variant === 'mutation';
+    const isFloating = pet.tier >= 6 || (pet.tier === 5 && pet.variant === 'mutation');
+    const isHighEnhance = pet.enhancements.totalSuccesses >= 2 || isFloating;
+    const floatBob = isFloating && pet.boundTicks === 0 ? Math.sin(this.animTime * 4.5 + pet.id) * 3.5 - 3 : 0;
 
     ctx.save();
-    // Purple-gold rune aura for mutated or heavily enhanced towers
     if (isHighEnhance) {
-      const auraR = size * 0.54 + Math.sin(this.animTime * 5 + pet.id) * 2;
-      const aura = ctx.createRadialGradient(x, y, size * 0.18, x, y, auraR);
-      aura.addColorStop(0, 'rgba(216, 180, 254, 0.08)');
-      aura.addColorStop(0.7, 'rgba(192, 132, 252, 0.38)');
+      const auraR = size * 0.56 + Math.sin(this.animTime * 5 + pet.id) * 2.5;
+      const aura = ctx.createRadialGradient(x, y + floatBob, size * 0.16, x, y + floatBob, auraR);
+      aura.addColorStop(0, 'rgba(216, 180, 254, 0.10)');
+      aura.addColorStop(0.68, isFloating ? 'rgba(232, 121, 249, 0.42)' : 'rgba(192, 132, 252, 0.36)');
       aura.addColorStop(1, 'rgba(250, 204, 21, 0)');
       ctx.fillStyle = aura;
       ctx.beginPath();
-      ctx.arc(x, y, auraR, 0, Math.PI * 2);
+      ctx.arc(x, y + floatBob, auraR, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Contact shadow
-    ctx.fillStyle = 'rgba(24, 15, 8, 0.34)';
+    // Contact shadow (smaller/softer when floating)
+    ctx.fillStyle = isFloating ? 'rgba(24, 15, 8, 0.24)' : 'rgba(24, 15, 8, 0.34)';
     ctx.beginPath();
-    ctx.ellipse(x, y + size * 0.33, size * 0.34, size * 0.13, 0, 0, Math.PI * 2);
+    ctx.ellipse(
+      x,
+      y + size * 0.34,
+      size * (isFloating ? 0.27 : 0.34),
+      size * 0.12,
+      0,
+      0,
+      Math.PI * 2,
+    );
     ctx.fill();
 
     if (img) {
-      ctx.drawImage(img, x - size * 0.5, y - size * 0.52, size, size);
+      ctx.drawImage(img, x - size * 0.5, y - size * 0.52 + floatBob, size, size);
     } else {
       ctx.fillStyle = '#fde68a';
       ctx.strokeStyle = '#3b2414';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
-      ctx.arc(x, y, size * 0.36, 0, Math.PI * 2);
+      ctx.arc(x, y + floatBob, size * 0.36, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+    }
+
+    // Floating cross-elevation wing emblem (top-left)
+    if (isFloating) {
+      const wx = x - size * 0.34;
+      const wy = y - size * 0.24 + floatBob;
+      ctx.fillStyle = '#6b21a8';
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(wx, wy, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fef08a';
+      ctx.font = '900 9.5px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('翼', wx, wy + 0.5);
     }
 
     // Tier badge (bottom-right of pet)
@@ -1048,9 +1595,9 @@ export class GameRenderer {
       ctx.textBaseline = 'middle';
       ctx.lineWidth = 3;
       ctx.strokeStyle = '#3b1d0c';
-      ctx.strokeText(starsText, x, y - size * 0.52);
+      ctx.strokeText(starsText, x, y - size * 0.52 + floatBob);
       ctx.fillStyle = isHighEnhance ? '#f5d0fe' : '#fde047';
-      ctx.fillText(starsText, x, y - size * 0.52);
+      ctx.fillText(starsText, x, y - size * 0.52 + floatBob);
     }
 
     ctx.restore();
@@ -1066,35 +1613,35 @@ export class GameRenderer {
     const stats = getPetEffectiveStats(pet, frenzyActive);
     const outerR = stats.orbitRadius;
     const innerR = Math.max(BLADE_INNER_RADIUS, 22);
-    const trailArc = frenzyActive ? 0.82 : 0.56;
+    const isBound = pet.boundTicks > 0;
+    const trailArc = isBound ? 0 : frenzyActive ? 0.82 : 0.56;
 
     const palette = this.getBladePalette(pet.tier, pet.variant, frenzyActive);
 
     for (let b = 0; b < stats.bladeCount; b += 1) {
       const bladeAngle = pet.angle + (b * Math.PI * 2) / stats.bladeCount;
 
-      // 1. Translucent swept motion trail behind blade
       ctx.save();
       ctx.translate(cx, cy);
-      const trailSteps = 4;
-      for (let s = 0; s < trailSteps; s += 1) {
-        const t0 = s / trailSteps;
-        const t1 = (s + 1) / trailSteps;
-        const aStart = bladeAngle - trailArc * (1 - t0);
-        const aEnd = bladeAngle - trailArc * (1 - t1);
-        ctx.beginPath();
-        ctx.arc(0, 0, outerR, aStart, aEnd, false);
-        ctx.arc(0, 0, innerR + 12, aEnd, aStart, true);
-        ctx.closePath();
-        ctx.fillStyle = palette.trail(0.05 + t1 * (frenzyActive ? 0.28 : 0.17));
-        ctx.fill();
+      if (trailArc > 0) {
+        const trailSteps = 4;
+        for (let s = 0; s < trailSteps; s += 1) {
+          const t0 = s / trailSteps;
+          const t1 = (s + 1) / trailSteps;
+          const aStart = bladeAngle - trailArc * (1 - t0);
+          const aEnd = bladeAngle - trailArc * (1 - t1);
+          ctx.beginPath();
+          ctx.arc(0, 0, outerR, aStart, aEnd, false);
+          ctx.arc(0, 0, innerR + 12, aEnd, aStart, true);
+          ctx.closePath();
+          ctx.fillStyle = palette.trail(0.05 + t1 * (frenzyActive ? 0.28 : 0.17));
+          ctx.fill();
+        }
       }
 
-      // 2. Crisp hand-painted fantasy blade silhouette along `bladeAngle`
       ctx.rotate(bladeAngle);
 
-      // Subtle glowing outer slash edge during frenzy or high tier
-      if (frenzyActive || pet.tier >= 4) {
+      if (!isBound && (frenzyActive || pet.tier >= 4)) {
         ctx.strokeStyle = palette.glow;
         ctx.lineWidth = frenzyActive ? 5 : 3;
         ctx.lineCap = 'round';
@@ -1104,7 +1651,6 @@ export class GameRenderer {
         ctx.stroke();
       }
 
-      // Guard / hilt collar
       ctx.fillStyle = '#78350f';
       ctx.strokeStyle = '#291509';
       ctx.lineWidth = 1.6;
@@ -1113,7 +1659,6 @@ export class GameRenderer {
       ctx.fill();
       ctx.stroke();
 
-      // Metallic tapered sword / war-blade body
       const bladeGrad = ctx.createLinearGradient(innerR, -5, outerR, 5);
       bladeGrad.addColorStop(0, palette.base);
       bladeGrad.addColorStop(0.55, palette.mid);
@@ -1133,7 +1678,6 @@ export class GameRenderer {
       ctx.fill();
       ctx.stroke();
 
-      // Bright specular ridge along top edge
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
@@ -1141,7 +1685,6 @@ export class GameRenderer {
       ctx.lineTo(outerR - 6, -halfW * 0.12);
       ctx.stroke();
 
-      // Pommel gem
       ctx.fillStyle = palette.gem;
       ctx.beginPath();
       ctx.arc(innerR + 1.5, 0, 2.5, 0, Math.PI * 2);
@@ -1222,7 +1765,6 @@ export class GameRenderer {
     drag: DragState | null,
     meteorAim: Point | null,
   ): void {
-    // 1. Active drag ghost sprite
     if (drag && this.level) {
       const pet = state.pets.find((p) => p.id === drag.petId);
       if (pet) {
@@ -1245,7 +1787,6 @@ export class GameRenderer {
       }
     }
 
-    // 2. Meteor aiming reticle (exact 125px radius)
     if (meteorAim) {
       const radius = SKILL_SPECS.meteor.radius ?? 125;
       const valid =
@@ -1267,7 +1808,6 @@ export class GameRenderer {
       ctx.setLineDash([]);
 
       if (valid) {
-        // Crosshair
         ctx.strokeStyle = '#ef4444';
         ctx.lineWidth = 2.5;
         ctx.beginPath();
@@ -1280,7 +1820,6 @@ export class GameRenderer {
         ctx.arc(meteorAim.x, meteorAim.y, 10, 0, Math.PI * 2);
         ctx.stroke();
       } else {
-        // Forbidden mark on bench
         ctx.strokeStyle = '#f87171';
         ctx.lineWidth = 3.5;
         ctx.beginPath();
@@ -1298,14 +1837,12 @@ export class GameRenderer {
   }
 
   private drawVfxAndTextsLayer(ctx: CanvasRenderingContext2D): void {
-    // 1. Instant bursts
     for (const b of this.bursts) {
       const p = Math.min(1, b.age / b.ttl);
       const inv = 1 - p;
       ctx.save();
 
       if (b.kind === 'meteor') {
-        // Falling meteor streak in early phase + expanding molten blast ring
         if (p < 0.35) {
           const t = p / 0.35;
           const fx = b.x + (1 - t) * 140;
@@ -1341,8 +1878,31 @@ export class GameRenderer {
         ctx.beginPath();
         ctx.arc(b.x, b.y, r, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (b.kind === 'vineBind') {
+        ctx.strokeStyle = `rgba(74, 222, 128, ${(0.9 * inv).toFixed(3)})`;
+        ctx.lineWidth = 4 * inv;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.radius * (0.4 + 0.6 * p), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = `rgba(192, 132, 252, ${(0.85 * inv).toFixed(3)})`;
+        ctx.lineWidth = 2.5 * inv;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.radius * p, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (b.kind === 'revivePulse' || b.kind === 'reviveBurst') {
+        const r = b.radius * (0.25 + 0.75 * p);
+        const grad = ctx.createRadialGradient(b.x, b.y, 4, b.x, b.y, r);
+        grad.addColorStop(0, `rgba(245, 208, 254, ${(0.75 * inv).toFixed(3)})`);
+        grad.addColorStop(0.65, `rgba(147, 51, 234, ${(0.5 * inv).toFixed(3)})`);
+        grad.addColorStop(1, 'rgba(88, 28, 135, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = `rgba(232, 121, 249, ${(0.95 * inv).toFixed(3)})`;
+        ctx.lineWidth = (b.kind === 'reviveBurst' ? 5 : 3) * inv;
+        ctx.stroke();
       } else if (b.kind === 'enhanceOk' || b.kind === 'enhanceMut') {
-        // Ascending golden / purple-gold light pillar
         const pillarW = (b.kind === 'enhanceMut' ? 56 : 42) * (0.6 + 0.4 * inv);
         const pillarH = 120 * (0.5 + 0.5 * p);
         const colTop = b.kind === 'enhanceMut' ? 'rgba(192, 132, 252, 0)' : 'rgba(253, 224, 71, 0)';
@@ -1365,7 +1925,6 @@ export class GameRenderer {
         ctx.arc(b.x, b.y, b.radius * p, 0, Math.PI * 2);
         ctx.stroke();
       } else if (b.kind === 'enhanceFail' || b.kind === 'eggMiss') {
-        // Soft grey puff
         ctx.fillStyle = `rgba(148, 163, 184, ${(0.45 * inv).toFixed(3)})`;
         for (let i = 0; i < 6; i += 1) {
           const ang = (i * Math.PI) / 3 + p * 0.6;
@@ -1386,7 +1945,6 @@ export class GameRenderer {
           ctx.stroke();
         }
       } else {
-        // merge / eggHatch golden burst ring
         ctx.strokeStyle = `rgba(253, 224, 71, ${(0.9 * inv).toFixed(3)})`;
         ctx.lineWidth = 4 * inv;
         ctx.beginPath();
@@ -1397,7 +1955,6 @@ export class GameRenderer {
       ctx.restore();
     }
 
-    // 2. Floating combat & reward texts
     for (const t of this.floatingTexts) {
       const p = Math.min(1, t.age / t.ttl);
       const alpha = p < 0.7 ? 1 : (1 - p) / 0.3;
@@ -1459,7 +2016,7 @@ export class GameRenderer {
     return out;
   }
 
-  private buildPathSegments(points: Point[]): PolySegment[] {
+  private buildPathSegments(points: PathWaypoint[]): PolySegment[] {
     const segs: PolySegment[] = [];
     let dist = 0;
     for (let i = 1; i < points.length; i += 1) {
@@ -1480,8 +2037,9 @@ export class GameRenderer {
     return segs;
   }
 
-  private getPathHorizontalDir(distance: number): number {
-    for (const seg of this.pathSegments) {
+  private getPathHorizontalDir(routeId: RouteId, distance: number): number {
+    const segs = this.pathSegmentsByRoute[routeId];
+    for (const seg of segs) {
       if (distance <= seg.endDist) {
         if (Math.abs(seg.dx) > 1) {
           return seg.dx > 0 ? 1 : -1;
@@ -1492,73 +2050,45 @@ export class GameRenderer {
     return 1;
   }
 
-  /**
-   * Renders a warm Kingdom-Rush-inspired hand-drawn offscreen map for Levels 2 & 3
-   * (classic procedural path maps awaiting future hand-painted illustrations).
-   */
-  private renderProceduralMap(level: LevelConfig): HTMLCanvasElement {
-    const off = document.createElement('canvas');
-    off.width = VIEWBOX_WIDTH * 2;
-    off.height = MAP_HEIGHT * 2;
-    const ctx = off.getContext('2d')!;
-    ctx.scale(2, 2);
-
-    const isFrost = level.theme === 'frost';
-    const bgTop = isFrost ? '#c9dfec' : '#d8ba7c';
-    const bgBot = isFrost ? '#a8c8dc' : '#bc9452';
-    const grad = ctx.createLinearGradient(0, 0, 0, MAP_HEIGHT);
-    grad.addColorStop(0, bgTop);
-    grad.addColorStop(1, bgBot);
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, VIEWBOX_WIDTH, MAP_HEIGHT);
-
-    // Organic terrain tonal patches
-    ctx.fillStyle = isFrost ? 'rgba(255, 255, 255, 0.28)' : 'rgba(130, 92, 42, 0.14)';
-    for (const [px, py, rx, ry] of [
-      [85, 160, 120, 90],
-      [510, 210, 110, 100],
-      [100, 580, 130, 95],
-      [485, 620, 115, 85],
-      [300, 360, 170, 120],
-    ]) {
-      ctx.beginPath();
-      ctx.ellipse(px, py, rx, ry, 0.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Cobblestone road with dark border & stone trim
+  private drawProceduralRoad(
+    ctx: CanvasRenderingContext2D,
+    pts: PathWaypoint[],
+    roadWidth: number,
+    isFrost: boolean,
+    isHigh: boolean,
+  ): void {
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    const tracePath = () => {
+    const trace = () => {
       ctx.beginPath();
-      level.enemyPath.forEach((p, idx) => {
+      pts.forEach((p, idx) => {
         if (idx === 0) ctx.moveTo(p.x, p.y);
         else ctx.lineTo(p.x, p.y);
       });
     };
 
-    tracePath();
-    ctx.strokeStyle = isFrost ? '#5b7285' : '#6c4928';
-    ctx.lineWidth = level.roadWidth + 10;
+    trace();
+    ctx.strokeStyle = isFrost ? '#4f687c' : '#654223';
+    ctx.lineWidth = roadWidth + 10;
     ctx.stroke();
 
-    tracePath();
-    ctx.strokeStyle = isFrost ? '#d8e6ef' : '#edd5ab';
-    ctx.lineWidth = level.roadWidth + 4;
+    trace();
+    ctx.strokeStyle = isFrost ? (isHigh ? '#e5f0f7' : '#d2e2ed') : isHigh ? '#f5e2bc' : '#e6cca0';
+    ctx.lineWidth = roadWidth + 4;
     ctx.stroke();
 
-    tracePath();
-    ctx.strokeStyle = isFrost ? '#9ab4c6' : '#c99c66';
-    ctx.lineWidth = level.roadWidth;
+    trace();
+    ctx.strokeStyle = isFrost ? (isHigh ? '#b2cade' : '#94afc2') : isHigh ? '#d9af77' : '#c4965f';
+    ctx.lineWidth = roadWidth;
     ctx.stroke();
 
-    // Flagstone seam ticks along road
-    ctx.strokeStyle = isFrost ? 'rgba(72, 95, 115, 0.35)' : 'rgba(110, 72, 34, 0.35)';
+    // Flagstone seam ticks
+    ctx.strokeStyle = isFrost ? 'rgba(66, 88, 108, 0.34)' : 'rgba(104, 68, 32, 0.34)';
     ctx.lineWidth = 1.6;
-    for (let i = 1; i < level.enemyPath.length; i += 1) {
-      const a = level.enemyPath[i - 1];
-      const b = level.enemyPath[i];
+    for (let i = 1; i < pts.length; i += 1) {
+      const a = pts[i - 1];
+      const b = pts[i];
       const len = Math.hypot(b.x - a.x, b.y - a.y);
       const ux = (b.x - a.x) / Math.max(1, len);
       const uy = (b.y - a.y) / Math.max(1, len);
@@ -1574,9 +2104,193 @@ export class GameRenderer {
       }
     }
     ctx.restore();
+  }
 
-    // Cave portal at start
-    const start = level.enemyPath[0];
+  private drawProceduralStairs(
+    ctx: CanvasRenderingContext2D,
+    from: Point,
+    to: Point,
+    roadWidth: number,
+    isFrost: boolean,
+  ): void {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1) return;
+    const ux = dx / len;
+    const uy = dy / len;
+    const nx = -uy;
+    const ny = ux;
+    const halfW = roadWidth * 0.54;
+    const wallHalf = halfW + 4;
+
+    ctx.save();
+    ctx.fillStyle = isFrost ? '#7d97aa' : '#9a8b78';
+    ctx.strokeStyle = '#3a3028';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(from.x - nx * wallHalf, from.y - ny * wallHalf);
+    ctx.lineTo(to.x - nx * wallHalf, to.y - ny * wallHalf);
+    ctx.lineTo(to.x + nx * wallHalf, to.y + ny * wallHalf);
+    ctx.lineTo(from.x + nx * wallHalf, from.y + ny * wallHalf);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    const steps = 6;
+    for (let i = 0; i < steps; i += 1) {
+      const t0 = i / steps;
+      const t1 = (i + 1) / steps;
+      const x0 = from.x + dx * t0;
+      const y0 = from.y + dy * t0;
+      const x1 = from.x + dx * t1;
+      const y1 = from.y + dy * t1;
+      ctx.fillStyle = isFrost
+        ? i % 2 === 0
+          ? '#d6e5f0'
+          : '#bfd3e3'
+        : i % 2 === 0
+          ? '#d9cfbe'
+          : '#c7baa5';
+      ctx.beginPath();
+      ctx.moveTo(x0 - nx * halfW, y0 - ny * halfW);
+      ctx.lineTo(x1 - nx * halfW, y1 - ny * halfW);
+      ctx.lineTo(x1 + nx * halfW, y1 + ny * halfW);
+      ctx.lineTo(x0 + nx * halfW, y0 + ny * halfW);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#53483e';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Renders a warm Kingdom-Rush-inspired hand-drawn offscreen dual-path elevation map
+   * for Levels 2 & 3 (classic procedural maps with plateau, rocky cliffs, and stone stairs).
+   */
+  private renderProceduralMap(level: LevelConfig): HTMLCanvasElement {
+    const off = document.createElement('canvas');
+    off.width = VIEWBOX_WIDTH * 2;
+    off.height = MAP_HEIGHT * 2;
+    const ctx = off.getContext('2d')!;
+    ctx.scale(2, 2);
+
+    const isFrost = level.theme === 'frost';
+    const bgTop = isFrost ? '#b2cee0' : '#cda96a';
+    const bgBot = isFrost ? '#93b6cc' : '#b28949';
+    const grad = ctx.createLinearGradient(0, 0, 0, MAP_HEIGHT);
+    grad.addColorStop(0, bgTop);
+    grad.addColorStop(1, bgBot);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, VIEWBOX_WIDTH, MAP_HEIGHT);
+
+    // Subtle organic valley tonal patches
+    ctx.fillStyle = isFrost ? 'rgba(255, 255, 255, 0.22)' : 'rgba(130, 92, 42, 0.14)';
+    for (const [px, py, rx, ry] of [
+      [85, 160, 120, 90],
+      [510, 210, 110, 100],
+      [100, 580, 130, 95],
+      [485, 620, 115, 85],
+    ]) {
+      ctx.beginPath();
+      ctx.ellipse(px, py, rx, ry, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 1. Lower valley road
+    this.drawProceduralRoad(ctx, level.routes.lower, level.roadWidth, isFrost, false);
+
+    // 2. Elevated plateau with cliff wall & rocky side slope
+    const plat = level.plateau;
+    const { x: px, y: py, width: pw, height: ph, cliffHeight: ch, sideSlope } = plat;
+    const sw = sideSlope.width;
+    const isWest = sideSlope.side === 'west';
+
+    // Ground cast shadow under cliff
+    ctx.save();
+    ctx.fillStyle = 'rgba(25, 20, 16, 0.25)';
+    ctx.beginPath();
+    ctx.roundRect(
+      isWest ? px - sw - 6 : px - 4,
+      py + ph + ch - 4,
+      pw + sw + 10,
+      14,
+      8,
+    );
+    ctx.fill();
+
+    // Side escarpment slope
+    ctx.fillStyle = isFrost ? '#6e879c' : '#8a6845';
+    ctx.strokeStyle = isFrost ? '#3f5466' : '#4a341f';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    if (isWest) {
+      ctx.moveTo(px, py + 6);
+      ctx.lineTo(px, py + ph);
+      ctx.lineTo(px - sw, py + ph + ch * 0.85);
+      ctx.lineTo(px - sw, py + 14);
+    } else {
+      ctx.moveTo(px + pw, py + 6);
+      ctx.lineTo(px + pw + sw, py + 14);
+      ctx.lineTo(px + pw + sw, py + ph + ch * 0.85);
+      ctx.lineTo(px + pw, py + ph);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // South vertical cliff wall
+    ctx.fillStyle = isFrost ? '#5c758a' : '#7a5939';
+    ctx.beginPath();
+    ctx.moveTo(px, py + ph);
+    ctx.lineTo(px + pw, py + ph);
+    ctx.lineTo(isWest ? px + pw : px + pw + sw, py + ph + ch);
+    ctx.lineTo(isWest ? px - sw : px, py + ph + ch);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Vertical rock cracks along south cliff
+    ctx.strokeStyle = isFrost ? 'rgba(35, 50, 64, 0.45)' : 'rgba(54, 34, 18, 0.45)';
+    ctx.lineWidth = 1.6;
+    for (const frac of [0.15, 0.32, 0.5, 0.68, 0.84]) {
+      const cx = px + pw * frac;
+      ctx.beginPath();
+      ctx.moveTo(cx, py + ph + 2);
+      ctx.lineTo(cx - 3, py + ph + ch - 2);
+      ctx.stroke();
+    }
+
+    // Elevated sunny plateau top
+    const platGrad = ctx.createLinearGradient(px, py, px, py + ph);
+    platGrad.addColorStop(0, isFrost ? '#e3f0f8' : '#edd59c');
+    platGrad.addColorStop(1, isFrost ? '#cce0ee' : '#dec07f');
+    ctx.fillStyle = platGrad;
+    ctx.strokeStyle = isFrost ? '#547188' : '#6e4e2a';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.roundRect(px, py, pw, ph, 12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // 3. Upper route road (high segments on plateau + exit valley rejoin)
+    const upperPts = level.routes.upper;
+    const upperHigh = upperPts.slice(2, 9);
+    const upperExit = upperPts.slice(9);
+    if (upperExit.length >= 2) {
+      this.drawProceduralRoad(ctx, upperExit, level.roadWidth, isFrost, false);
+    }
+    this.drawProceduralRoad(ctx, upperHigh, level.roadWidth, isFrost, true);
+
+    // 4. Entry & exit stone stairs
+    this.drawProceduralStairs(ctx, plat.entryStairs.from, plat.entryStairs.to, level.roadWidth, isFrost);
+    this.drawProceduralStairs(ctx, plat.exitStairs.from, plat.exitStairs.to, level.roadWidth, isFrost);
+
+    // 5. Cave portal at start
+    const start = level.routes.lower[0];
     ctx.save();
     ctx.fillStyle = '#3b2c4a';
     ctx.strokeStyle = '#1f1629';
@@ -1591,8 +2305,8 @@ export class GameRenderer {
     ctx.fill();
     ctx.restore();
 
-    // Fantasy castle gate at end
-    const end = level.enemyPath[level.enemyPath.length - 1];
+    // 6. Fantasy castle gate at end
+    const end = level.routes.lower[level.routes.lower.length - 1];
     ctx.save();
     ctx.fillStyle = isFrost ? '#cbd5e1' : '#d6cfc4';
     ctx.strokeStyle = '#3b2c20';
@@ -1611,23 +2325,30 @@ export class GameRenderer {
     ctx.stroke();
     ctx.restore();
 
-    // Circular stone tower pads
+    // 7. Circular stone tower pads
     for (const slot of level.slots) {
       ctx.save();
-      ctx.fillStyle = 'rgba(30, 20, 12, 0.22)';
+      ctx.fillStyle = 'rgba(30, 20, 12, 0.24)';
       ctx.beginPath();
       ctx.arc(slot.x, slot.y + 3, level.slotRadius, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = isFrost ? '#d8e3eb' : '#d5d0c5';
-      ctx.strokeStyle = '#52493f';
+      const isHigh = slot.elevation === 1;
+      ctx.fillStyle = isFrost
+        ? isHigh
+          ? '#e8f1f7'
+          : '#cbd9e4'
+        : isHigh
+          ? '#e4dccb'
+          : '#cdc6b8';
+      ctx.strokeStyle = isHigh ? '#66523a' : '#4a453f';
       ctx.lineWidth = 2.4;
       ctx.beginPath();
       ctx.arc(slot.x, slot.y, level.slotRadius, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = isFrost ? '#eef4f8' : '#e7e2d8';
+      ctx.fillStyle = isFrost ? '#f2f7fa' : '#f0eadc';
       ctx.beginPath();
       ctx.arc(slot.x, slot.y, level.slotRadius * 0.74, 0, Math.PI * 2);
       ctx.fill();

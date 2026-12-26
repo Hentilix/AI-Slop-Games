@@ -1,5 +1,20 @@
-import type { EnemySpec, LevelConfig, LevelId, Point, Wave } from '../sim/types.ts';
-import { VIEWBOX_HEIGHT, VIEWBOX_WIDTH } from './constants.ts';
+import type {
+  EnemySpec,
+  LevelConfig,
+  LevelId,
+  PathWaypoint,
+  PlateauConfig,
+  RouteId,
+  SlotConfig,
+  Wave,
+} from '../sim/types.ts';
+import {
+  SHAMAN_BIND_DURATION_TICKS,
+  SHAMAN_CAST_COOLDOWN_TICKS,
+  SHAMAN_CAST_RANGE,
+  VIEWBOX_HEIGHT,
+  VIEWBOX_WIDTH,
+} from './constants.ts';
 import level1LayoutJson from './level1-layout.json';
 
 interface LayoutFile {
@@ -7,12 +22,13 @@ interface LayoutFile {
   height: number;
   roadWidth: number;
   slotRadius: number;
-  enemyPath: Point[];
-  slots: Point[];
+  plateau: PlateauConfig;
+  routes: Record<RouteId, PathWaypoint[]>;
+  slots: SlotConfig[];
   initialSlots: number[];
 }
 
-const level1Layout: LayoutFile = level1LayoutJson;
+const level1Layout = level1LayoutJson as LayoutFile;
 
 function enemy(
   kind: EnemySpec['kind'],
@@ -23,403 +39,374 @@ function enemy(
   baseDamage: number,
   armor = 0,
 ): EnemySpec {
-  let crystalDropMin = 1;
-  let crystalDropMax = 2;
-  if (kind === 'elite') {
-    crystalDropMin = 3;
-    crystalDropMax = 5;
-  } else if (kind === 'boss') {
-    crystalDropMin = 8;
-    crystalDropMax = 10;
-  }
-  return {
+  const crystalDrop = kind === 'boss' ? 10 : kind === 'elite' ? 3 : 0;
+  const spec: EnemySpec = {
     kind,
     name,
     maxHp,
     speed,
     radius,
     baseDamage,
-    crystalDropMin,
-    crystalDropMax,
+    crystalDrop,
     armor,
   };
+  if (kind === 'elite') {
+    spec.canRevive = true;
+  } else if (kind === 'shaman') {
+    spec.castRange = SHAMAN_CAST_RANGE;
+    spec.castCooldownTicks = SHAMAN_CAST_COOLDOWN_TICKS;
+    spec.bindDurationTicks = SHAMAN_BIND_DURATION_TICKS;
+  }
+  return spec;
 }
 
-function buildLevel1Waves(): Wave[] {
-  const grunt1 = enemy('grunt', '橡果史莱姆', 34, 48, 15, 1, 0);
-  const grunt2 = enemy('grunt', '橡果史莱姆', 52, 50, 15, 1, 1);
-  const grunt3 = enemy('grunt', '橡果史莱姆', 86, 52, 15, 1, 2);
-  const runner1 = enemy('runner', '疾风林兔', 44, 82, 13, 1, 0);
-  const runner2 = enemy('runner', '疾风林兔', 72, 88, 13, 1, 1);
-  const shield1 = enemy('shield', '橡木盾熊', 140, 35, 18, 2, 5);
-  const shield2 = enemy('shield', '橡木盾熊', 235, 36, 18, 2, 8);
-  const elite1 = enemy('elite', '林角狂兽', 360, 44, 21, 3, 5);
-  const elite2 = enemy('elite', '林角狂兽', 500, 46, 21, 3, 7);
+const L1_EXPECTED_POWER = [2.0, 3.6, 6.2, 10.0, 15.5, 22.5, 31.0, 42.0, 54.0, 68.0, 84.0, 100.0] as const;
+
+function buildThemedWaves(
+  names: {
+    grunt: string;
+    runner: string;
+    shield: string;
+    shaman: string;
+    elite: string;
+  },
+  hpMult: number,
+  armorOffset: number,
+  expectedPowerMult: number,
+): Wave[] {
+  const hp = (v: number) => Math.round(v * hpMult);
+  const arm = (v: number) => (v > 0 ? v + armorOffset : armorOffset > 1 ? 1 : 0);
+  const ep = (idx: number) => Number((L1_EXPECTED_POWER[idx] * expectedPowerMult).toFixed(1));
 
   return [
-    { index: 1, groups: [{ spec: grunt1, count: 6, interval: 1.4, delay: 0.9 }], restAfter: 4.0 },
-    { index: 2, groups: [{ spec: grunt1, count: 8, interval: 1.2, delay: 0.5 }], restAfter: 4.0 },
     {
-      index: 3,
+      index: 1,
+      clearReward: 20,
+      expectedPower: ep(0),
+      restAfter: 4.0,
       groups: [
-        { spec: grunt2, count: 6, interval: 1.15, delay: 0.4 },
-        { spec: runner1, count: 4, interval: 1.05, delay: 2.0 },
+        { spec: enemy('grunt', names.grunt, hp(38), 46, 15, 1, 0), count: 6, interval: 2.2, delay: 1.0, route: 'lower' },
       ],
-      restAfter: 4.5,
     },
-    {
-      index: 4,
-      groups: [
-        { spec: shield1, count: 4, interval: 2.0, delay: 0.5 },
-        { spec: grunt2, count: 6, interval: 1.05, delay: 1.2 },
-      ],
-      restAfter: 4.5,
-    },
-    {
-      index: 5,
-      groups: [
-        { spec: runner2, count: 8, interval: 0.85, delay: 0.4 },
-        { spec: shield1, count: 4, interval: 1.85, delay: 1.5 },
-      ],
-      restAfter: 4.5,
-    },
-    {
-      index: 6,
-      groups: [
-        { spec: elite1, count: 2, interval: 3.0, delay: 0.5 },
-        { spec: grunt3, count: 7, interval: 0.95, delay: 1.3 },
-        { spec: runner2, count: 4, interval: 0.85, delay: 3.2 },
-      ],
-      restAfter: 4.8,
-    },
-    {
-      index: 7,
-      groups: [
-        { spec: shield2, count: 5, interval: 1.7, delay: 0.4 },
-        { spec: elite1, count: 2, interval: 3.0, delay: 1.8 },
-        { spec: grunt3, count: 6, interval: 0.9, delay: 1.0 },
-      ],
-      restAfter: 5.0,
-    },
-    {
-      index: 8,
-      groups: [
-        { spec: elite2, count: 3, interval: 2.6, delay: 0.5 },
-        { spec: shield2, count: 5, interval: 1.5, delay: 1.2 },
-        { spec: runner2, count: 7, interval: 0.78, delay: 2.2 },
-      ],
-      restAfter: 4.5,
-    },
-  ];
-}
-
-function buildLevel2Waves(): Wave[] {
-  const grunt1 = enemy('grunt', '焦糖史莱姆', 40, 50, 15, 1, 0);
-  const grunt2 = enemy('grunt', '焦糖史莱姆', 64, 52, 15, 1, 1);
-  const grunt3 = enemy('grunt', '焦糖史莱姆', 102, 54, 15, 1, 3);
-  const runner1 = enemy('runner', '糖霜疾兔', 50, 84, 13, 1, 0);
-  const runner2 = enemy('runner', '糖霜疾兔', 84, 90, 13, 1, 1);
-  const shield1 = enemy('shield', '饼干盾卫', 175, 35, 18, 2, 6);
-  const shield2 = enemy('shield', '饼干盾卫', 285, 36, 18, 2, 9);
-  const elite1 = enemy('elite', '熔糖角兽', 440, 44, 21, 3, 6);
-  const elite2 = enemy('elite', '熔糖角兽', 620, 46, 21, 3, 8);
-
-  return [
-    { index: 1, groups: [{ spec: grunt1, count: 6, interval: 1.35, delay: 0.8 }], restAfter: 4.0 },
     {
       index: 2,
-      groups: [
-        { spec: grunt1, count: 6, interval: 1.2, delay: 0.4 },
-        { spec: runner1, count: 4, interval: 1.1, delay: 2.2 },
-      ],
+      clearReward: 20,
+      expectedPower: ep(1),
       restAfter: 4.0,
+      groups: [
+        { spec: enemy('grunt', names.grunt, hp(46), 47, 15, 1, 0), count: 10, interval: 1.7, delay: 0.6, route: 'alternate' },
+      ],
     },
     {
       index: 3,
-      groups: [
-        { spec: shield1, count: 3, interval: 2.0, delay: 0.5 },
-        { spec: grunt2, count: 6, interval: 1.05, delay: 1.2 },
-      ],
+      clearReward: 20,
+      expectedPower: ep(2),
       restAfter: 4.2,
+      groups: [
+        { spec: enemy('grunt', names.grunt, hp(64), 48, 15, 1, arm(1)), count: 8, interval: 1.8, delay: 0.5, route: 'alternate' },
+        { spec: enemy('runner', names.runner, hp(48), 82, 13, 1, 0), count: 4, interval: 2.2, delay: 5.5, route: 'lower' },
+      ],
     },
     {
       index: 4,
+      clearReward: 20,
+      expectedPower: ep(3),
+      restAfter: 4.4,
       groups: [
-        { spec: runner1, count: 7, interval: 0.85, delay: 0.4 },
-        { spec: grunt2, count: 5, interval: 1.0, delay: 1.6 },
+        { spec: enemy('shield', names.shield, hp(175), 34, 18, 2, arm(5)), count: 4, interval: 3.4, delay: 0.6, route: 'upper' },
+        { spec: enemy('grunt', names.grunt, hp(78), 49, 15, 1, arm(1)), count: 8, interval: 3.0, delay: 2.2, route: 'both' },
+        { spec: enemy('runner', names.runner, hp(56), 84, 13, 1, 0), count: 4, interval: 2.2, delay: 7.5, route: 'lower' },
       ],
-      restAfter: 4.2,
     },
     {
       index: 5,
-      groups: [
-        { spec: elite1, count: 1, interval: 1.0, delay: 0.5 },
-        { spec: shield1, count: 4, interval: 1.8, delay: 1.4 },
-        { spec: grunt2, count: 6, interval: 1.0, delay: 2.0 },
-      ],
+      clearReward: 20,
+      expectedPower: ep(4),
       restAfter: 4.5,
+      groups: [
+        { spec: enemy('grunt', names.grunt, hp(96), 50, 15, 1, arm(2)), count: 8, interval: 1.85, delay: 0.5, route: 'alternate' },
+        { spec: enemy('shaman', names.shaman, hp(130), 40, 16, 2, arm(2)), count: 2, interval: 4.0, delay: 3.0, route: 'both' },
+        { spec: enemy('runner', names.runner, hp(72), 86, 13, 1, 0), count: 8, interval: 2.8, delay: 6.0, route: 'both' },
+      ],
     },
     {
       index: 6,
+      clearReward: 20,
+      expectedPower: ep(5),
+      restAfter: 4.6,
       groups: [
-        { spec: runner2, count: 8, interval: 0.8, delay: 0.4 },
-        { spec: elite1, count: 2, interval: 2.8, delay: 2.0 },
+        { spec: enemy('elite', names.elite, hp(420), 45, 21, 3, arm(5)), count: 1, interval: 1.0, delay: 1.2, route: 'upper' },
+        { spec: enemy('shield', names.shield, hp(240), 34, 18, 2, arm(7)), count: 4, interval: 4.6, delay: 2.5, route: 'both' },
+        { spec: enemy('shaman', names.shaman, hp(160), 40, 16, 2, arm(2)), count: 2, interval: 4.0, delay: 5.5, route: 'both' },
+        { spec: enemy('grunt', names.grunt, hp(115), 51, 15, 1, arm(2)), count: 12, interval: 2.7, delay: 1.0, route: 'both' },
       ],
-      restAfter: 4.5,
     },
     {
       index: 7,
+      clearReward: 20,
+      expectedPower: ep(6),
+      restAfter: 4.6,
       groups: [
-        { spec: shield2, count: 4, interval: 1.75, delay: 0.4 },
-        { spec: grunt3, count: 8, interval: 0.9, delay: 1.1 },
+        { spec: enemy('elite', names.elite, hp(520), 45, 21, 3, arm(6)), count: 1, interval: 1.0, delay: 1.2, route: 'lower' },
+        { spec: enemy('shaman', names.shaman, hp(185), 40, 16, 2, arm(3)), count: 2, interval: 4.0, delay: 3.5, route: 'both' },
+        { spec: enemy('runner', names.runner, hp(98), 88, 13, 1, arm(1)), count: 10, interval: 2.8, delay: 5.2, route: 'both' },
+        { spec: enemy('grunt', names.grunt, hp(140), 52, 15, 1, arm(3)), count: 10, interval: 2.8, delay: 0.8, route: 'both' },
       ],
-      restAfter: 4.5,
     },
     {
       index: 8,
-      groups: [
-        { spec: elite1, count: 2, interval: 2.6, delay: 0.5 },
-        { spec: runner2, count: 7, interval: 0.8, delay: 1.5 },
-        { spec: shield2, count: 4, interval: 1.7, delay: 2.4 },
-      ],
+      clearReward: 20,
+      expectedPower: ep(7),
       restAfter: 4.8,
+      groups: [
+        { spec: enemy('elite', names.elite, hp(620), 46, 21, 3, arm(7)), count: 2, interval: 5.0, delay: 1.2, route: 'both' },
+        { spec: enemy('shield', names.shield, hp(340), 35, 18, 2, arm(9)), count: 6, interval: 4.2, delay: 2.6, route: 'both' },
+        { spec: enemy('shaman', names.shaman, hp(215), 41, 16, 2, arm(3)), count: 3, interval: 4.4, delay: 4.8, route: 'alternate' },
+        { spec: enemy('grunt', names.grunt, hp(165), 52, 15, 1, arm(3)), count: 14, interval: 2.5, delay: 1.0, route: 'both' },
+      ],
     },
     {
       index: 9,
+      clearReward: 25,
+      expectedPower: ep(8),
+      restAfter: 4.8,
       groups: [
-        { spec: elite2, count: 2, interval: 2.7, delay: 0.5 },
-        { spec: shield2, count: 5, interval: 1.5, delay: 1.0 },
-        { spec: grunt3, count: 8, interval: 0.85, delay: 2.0 },
+        { spec: enemy('elite', names.elite, hp(760), 46, 21, 3, arm(8)), count: 2, interval: 5.2, delay: 1.2, route: 'both' },
+        { spec: enemy('shaman', names.shaman, hp(250), 41, 16, 2, arm(4)), count: 4, interval: 5.4, delay: 3.6, route: 'both' },
+        { spec: enemy('runner', names.runner, hp(130), 90, 13, 1, arm(2)), count: 12, interval: 2.5, delay: 5.0, route: 'both' },
+        { spec: enemy('grunt', names.grunt, hp(205), 53, 15, 1, arm(4)), count: 10, interval: 2.8, delay: 0.8, route: 'both' },
       ],
+    },
+    {
+      index: 10,
+      clearReward: 25,
+      expectedPower: ep(9),
       restAfter: 5.0,
-    },
-    {
-      index: 10,
       groups: [
-        { spec: elite2, count: 3, interval: 2.4, delay: 0.4 },
-        { spec: runner2, count: 8, interval: 0.75, delay: 1.2 },
-        { spec: shield2, count: 4, interval: 1.6, delay: 2.2 },
+        { spec: enemy('elite', names.elite, hp(900), 47, 21, 3, arm(9)), count: 3, interval: 5.0, delay: 1.2, route: 'alternate' },
+        { spec: enemy('shield', names.shield, hp(480), 35, 18, 2, arm(11)), count: 6, interval: 4.5, delay: 2.4, route: 'both' },
+        { spec: enemy('shaman', names.shaman, hp(285), 41, 16, 2, arm(4)), count: 4, interval: 5.4, delay: 4.5, route: 'both' },
+        { spec: enemy('grunt', names.grunt, hp(245), 54, 15, 1, arm(5)), count: 18, interval: 2.1, delay: 0.8, route: 'both' },
       ],
-      restAfter: 4.5,
-    },
-  ];
-}
-
-function buildLevel3Waves(): Wave[] {
-  const grunt1 = enemy('grunt', '霜晶史莱姆', 46, 52, 15, 1, 0);
-  const grunt2 = enemy('grunt', '霜晶史莱姆', 74, 54, 15, 1, 2);
-  const grunt3 = enemy('grunt', '霜晶史莱姆', 118, 56, 15, 1, 4);
-  const runner1 = enemy('runner', '冰锋疾兔', 56, 86, 13, 1, 0);
-  const runner2 = enemy('runner', '冰锋疾兔', 96, 92, 13, 1, 2);
-  const shield1 = enemy('shield', '寒铁盾卫', 210, 36, 18, 2, 7);
-  const shield2 = enemy('shield', '寒铁盾卫', 330, 37, 18, 2, 10);
-  const elite1 = enemy('elite', '凛冬角兽', 520, 45, 21, 3, 7);
-  const elite2 = enemy('elite', '凛冬角兽', 740, 47, 21, 3, 9);
-
-  return [
-    { index: 1, groups: [{ spec: grunt1, count: 6, interval: 1.35, delay: 0.8 }], restAfter: 4.0 },
-    {
-      index: 2,
-      groups: [
-        { spec: grunt1, count: 6, interval: 1.2, delay: 0.4 },
-        { spec: runner1, count: 4, interval: 1.1, delay: 2.0 },
-      ],
-      restAfter: 4.0,
-    },
-    {
-      index: 3,
-      groups: [
-        { spec: shield1, count: 3, interval: 2.0, delay: 0.4 },
-        { spec: grunt2, count: 6, interval: 1.05, delay: 1.2 },
-      ],
-      restAfter: 4.2,
-    },
-    {
-      index: 4,
-      groups: [
-        { spec: runner1, count: 8, interval: 0.8, delay: 0.4 },
-        { spec: shield1, count: 3, interval: 1.9, delay: 1.5 },
-      ],
-      restAfter: 4.2,
-    },
-    {
-      index: 5,
-      groups: [
-        { spec: elite1, count: 1, interval: 1.0, delay: 0.5 },
-        { spec: grunt2, count: 8, interval: 0.95, delay: 1.2 },
-      ],
-      restAfter: 4.5,
-    },
-    {
-      index: 6,
-      groups: [
-        { spec: shield1, count: 5, interval: 1.6, delay: 0.4 },
-        { spec: runner2, count: 6, interval: 0.85, delay: 1.8 },
-      ],
-      restAfter: 4.5,
-    },
-    {
-      index: 7,
-      groups: [
-        { spec: elite1, count: 2, interval: 2.6, delay: 0.4 },
-        { spec: grunt3, count: 8, interval: 0.9, delay: 1.2 },
-      ],
-      restAfter: 4.5,
-    },
-    {
-      index: 8,
-      groups: [
-        { spec: shield2, count: 4, interval: 1.7, delay: 0.4 },
-        { spec: runner2, count: 8, interval: 0.78, delay: 1.4 },
-      ],
-      restAfter: 4.5,
-    },
-    {
-      index: 9,
-      groups: [
-        { spec: elite1, count: 2, interval: 2.4, delay: 0.4 },
-        { spec: shield2, count: 5, interval: 1.5, delay: 1.2 },
-        { spec: grunt3, count: 7, interval: 0.85, delay: 2.0 },
-      ],
-      restAfter: 4.8,
-    },
-    {
-      index: 10,
-      groups: [
-        { spec: elite2, count: 2, interval: 2.5, delay: 0.4 },
-        { spec: runner2, count: 9, interval: 0.72, delay: 1.4 },
-      ],
-      restAfter: 4.8,
     },
     {
       index: 11,
-      groups: [
-        { spec: elite2, count: 2, interval: 2.4, delay: 0.4 },
-        { spec: shield2, count: 5, interval: 1.45, delay: 1.0 },
-        { spec: grunt3, count: 9, interval: 0.8, delay: 2.0 },
-      ],
+      clearReward: 25,
+      expectedPower: ep(10),
       restAfter: 5.0,
+      groups: [
+        { spec: enemy('elite', names.elite, hp(1080), 47, 21, 3, arm(10)), count: 3, interval: 5.2, delay: 1.2, route: 'alternate' },
+        { spec: enemy('shaman', names.shaman, hp(320), 42, 16, 2, arm(5)), count: 5, interval: 3.6, delay: 3.2, route: 'alternate' },
+        { spec: enemy('runner', names.runner, hp(165), 92, 13, 1, arm(2)), count: 14, interval: 2.3, delay: 4.6, route: 'both' },
+        { spec: enemy('grunt', names.grunt, hp(285), 54, 15, 1, arm(5)), count: 12, interval: 2.5, delay: 0.8, route: 'both' },
+      ],
     },
     {
       index: 12,
-      groups: [
-        { spec: elite2, count: 3, interval: 2.2, delay: 0.4 },
-        { spec: shield2, count: 5, interval: 1.4, delay: 1.2 },
-        { spec: runner2, count: 8, interval: 0.75, delay: 2.2 },
-      ],
+      clearReward: 25,
+      expectedPower: ep(11),
       restAfter: 4.5,
+      groups: [
+        { spec: enemy('elite', names.elite, hp(1280), 48, 21, 3, arm(11)), count: 4, interval: 5.8, delay: 1.2, route: 'both' },
+        { spec: enemy('shield', names.shield, hp(620), 36, 18, 2, arm(13)), count: 6, interval: 4.5, delay: 2.6, route: 'both' },
+        { spec: enemy('shaman', names.shaman, hp(360), 42, 16, 2, arm(6)), count: 5, interval: 3.6, delay: 4.2, route: 'alternate' },
+        { spec: enemy('runner', names.runner, hp(190), 94, 13, 1, arm(3)), count: 10, interval: 2.8, delay: 6.0, route: 'both' },
+        { spec: enemy('grunt', names.grunt, hp(330), 55, 15, 1, arm(6)), count: 12, interval: 2.6, delay: 0.8, route: 'both' },
+      ],
     },
   ];
 }
+
+function mirrorX(x: number): number {
+  return VIEWBOX_WIDTH - x;
+}
+
+const level2Plateau: PlateauConfig = {
+  x: mirrorX(level1Layout.plateau.x + level1Layout.plateau.width),
+  y: level1Layout.plateau.y,
+  width: level1Layout.plateau.width,
+  height: level1Layout.plateau.height,
+  cliffHeight: level1Layout.plateau.cliffHeight,
+  sideSlope: { side: 'east', width: level1Layout.plateau.sideSlope.width },
+  entryStairs: {
+    from: { x: mirrorX(level1Layout.plateau.entryStairs.from.x), y: level1Layout.plateau.entryStairs.from.y },
+    to: { x: mirrorX(level1Layout.plateau.entryStairs.to.x), y: level1Layout.plateau.entryStairs.to.y },
+  },
+  exitStairs: {
+    from: { x: mirrorX(level1Layout.plateau.exitStairs.from.x), y: level1Layout.plateau.exitStairs.from.y },
+    to: { x: mirrorX(level1Layout.plateau.exitStairs.to.x), y: level1Layout.plateau.exitStairs.to.y },
+  },
+};
+
+const level2Routes: Record<RouteId, PathWaypoint[]> = {
+  upper: level1Layout.routes.upper.map((p) => ({ x: mirrorX(p.x), y: p.y, elevation: p.elevation })),
+  lower: level1Layout.routes.lower.map((p) => ({ x: mirrorX(p.x), y: p.y, elevation: p.elevation })),
+};
+
+const level2Slots: SlotConfig[] = level1Layout.slots.map((s) => ({
+  x: mirrorX(s.x),
+  y: s.y,
+  elevation: s.elevation,
+}));
+
+const level3Plateau: PlateauConfig = {
+  x: 220,
+  y: 168,
+  width: 346,
+  height: 328,
+  cliffHeight: 28,
+  sideSlope: { side: 'west', width: 20 },
+  entryStairs: { from: { x: 300, y: 118 }, to: { x: 300, y: 198 } },
+  exitStairs: { from: { x: 518, y: 492 }, to: { x: 518, y: 576 } },
+};
+
+const level3Routes: Record<RouteId, PathWaypoint[]> = {
+  upper: [
+    { x: 300, y: 74, elevation: 0 },
+    { x: 300, y: 118, elevation: 0 },
+    { x: 300, y: 198, elevation: 1 },
+    { x: 518, y: 198, elevation: 1 },
+    { x: 518, y: 304, elevation: 1 },
+    { x: 330, y: 304, elevation: 1 },
+    { x: 330, y: 410, elevation: 1 },
+    { x: 518, y: 410, elevation: 1 },
+    { x: 518, y: 492, elevation: 0 },
+    { x: 518, y: 576, elevation: 0 },
+    { x: 300, y: 576, elevation: 0 },
+    { x: 300, y: 668, elevation: 0 },
+  ],
+  lower: [
+    { x: 300, y: 74, elevation: 0 },
+    { x: 300, y: 118, elevation: 0 },
+    { x: 76, y: 118, elevation: 0 },
+    { x: 76, y: 250, elevation: 0 },
+    { x: 164, y: 250, elevation: 0 },
+    { x: 164, y: 392, elevation: 0 },
+    { x: 76, y: 392, elevation: 0 },
+    { x: 76, y: 576, elevation: 0 },
+    { x: 300, y: 576, elevation: 0 },
+    { x: 300, y: 668, elevation: 0 },
+  ],
+};
+
+const level3Slots: SlotConfig[] = [
+  { x: 156, y: 182, elevation: 0 },
+  { x: 96, y: 321, elevation: 0 },
+  { x: 142, y: 464, elevation: 0 },
+  { x: 240, y: 632, elevation: 0 },
+  { x: 360, y: 632, elevation: 0 },
+  { x: 356, y: 251, elevation: 1 },
+  { x: 458, y: 251, elevation: 1 },
+  { x: 452, y: 357, elevation: 1 },
+  { x: 266, y: 357, elevation: 1 },
+  { x: 414, y: 468, elevation: 1 },
+];
 
 export const LEVELS: Record<LevelId, LevelConfig> = {
   1: {
     id: 1,
     name: '橡果林荫道',
-    subtitle: '林间石板单轨 · 蛇形咽喉攻防',
+    subtitle: '高地低谷双路 · 悬崖分叉攻防',
     artBadge: '手绘完全体',
     hasHandPaintedMap: true,
     theme: 'woodland',
     viewBox: { width: VIEWBOX_WIDTH, height: VIEWBOX_HEIGHT },
     roadWidth: level1Layout.roadWidth,
     slotRadius: level1Layout.slotRadius,
-    enemyPath: level1Layout.enemyPath,
+    routes: level1Layout.routes,
+    plateau: level1Layout.plateau,
     slots: level1Layout.slots,
     initialSlots: level1Layout.initialSlots,
-    waves: buildLevel1Waves(),
-    boss: enemy('boss', '黑橡大王', 1950, 27, 28, 12, 7),
+    bossRoute: 'upper',
+    bossExpectedPower: 118.0,
+    waves: buildThemedWaves(
+      {
+        grunt: '林地哥布林',
+        runner: '狼骑哥布林',
+        shield: '重甲盾兽人',
+        shaman: '藤蔓萨满',
+        elite: '冥符兽人',
+      },
+      1.0,
+      0,
+      1.0,
+    ),
+    boss: enemy('boss', '黑曜斧王', 5600, 26, 28, 12, 12),
     baseMaxHp: 20,
     startingCrystals: 10,
-    eggFirstSpawnTicks: 90,
-    eggSpawnIntervalTicks: 258,
+    eggFirstSpawnTicks: 210,
+    eggIntervalTicksByWave: [552, 516, 480, 432, 396, 372, 348, 330, 318, 306, 300, 300],
     eggSpeed: 44,
-    eggBaseHp: 38,
-    eggHpPerWave: 8,
   },
   2: {
     id: 2,
     name: '焦糖立交桥',
-    subtitle: '曲折拱桥单轨 · 多弯道交叉火力',
+    subtitle: '镜像高台双路 · 东坡断崖夹击',
     artBadge: '经典路径 · 待精绘',
     hasHandPaintedMap: false,
     theme: 'caramel',
     viewBox: { width: VIEWBOX_WIDTH, height: VIEWBOX_HEIGHT },
     roadWidth: 44,
     slotRadius: 24,
-    enemyPath: [
-      { x: 96, y: 95 },
-      { x: 420, y: 95 },
-      { x: 420, y: 265 },
-      { x: 140, y: 265 },
-      { x: 140, y: 455 },
-      { x: 475, y: 455 },
-      { x: 475, y: 668 },
-    ],
-    slots: [
-      { x: 210, y: 155 },
-      { x: 355, y: 155 },
-      { x: 275, y: 208 },
-      { x: 482, y: 215 },
-      { x: 205, y: 332 },
-      { x: 355, y: 332 },
-      { x: 265, y: 396 },
-      { x: 412, y: 396 },
-      { x: 412, y: 560 },
-    ],
-    initialSlots: [0, 2],
-    waves: buildLevel2Waves(),
-    boss: enemy('boss', '攻城重甲傀儡', 2850, 25, 30, 12, 8),
+    routes: level2Routes,
+    plateau: level2Plateau,
+    slots: level2Slots,
+    initialSlots: [0, 5],
+    bossRoute: 'upper',
+    bossExpectedPower: 124.0,
+    waves: buildThemedWaves(
+      {
+        grunt: '焦土哥布林',
+        runner: '焦土狼骑',
+        shield: '炙铁盾兽人',
+        shaman: '炙藤萨满',
+        elite: '炙符兽人',
+      },
+      1.1,
+      1,
+      1.05,
+    ),
+    boss: enemy('boss', '熔炉战王', 6400, 26, 29, 12, 13),
     baseMaxHp: 20,
     startingCrystals: 14,
-    eggFirstSpawnTicks: 90,
-    eggSpawnIntervalTicks: 260,
-    eggSpeed: 45,
-    eggBaseHp: 38,
-    eggHpPerWave: 8,
+    eggFirstSpawnTicks: 210,
+    eggIntervalTicksByWave: [540, 504, 468, 426, 390, 366, 342, 324, 312, 306, 300, 300],
+    eggSpeed: 44,
   },
   3: {
     id: 3,
     name: '霜刃螺旋堡',
-    subtitle: '向心螺旋单轨 · 终极高阶试炼',
+    subtitle: '顶中分岔堡垒 · 西壕高地双线试炼',
     artBadge: '经典路径 · 待精绘',
     hasHandPaintedMap: false,
     theme: 'frost',
     viewBox: { width: VIEWBOX_WIDTH, height: VIEWBOX_HEIGHT },
     roadWidth: 44,
     slotRadius: 24,
-    enemyPath: [
-      { x: 110, y: 120 },
-      { x: 485, y: 120 },
-      { x: 485, y: 615 },
-      { x: 115, y: 615 },
-      { x: 115, y: 245 },
-      { x: 365, y: 245 },
-      { x: 365, y: 490 },
-      { x: 245, y: 490 },
-      { x: 245, y: 370 },
-    ],
-    slots: [
-      { x: 235, y: 180 },
-      { x: 395, y: 180 },
-      { x: 425, y: 325 },
-      { x: 425, y: 465 },
-      { x: 365, y: 552 },
-      { x: 215, y: 552 },
-      { x: 178, y: 425 },
-      { x: 178, y: 310 },
-      { x: 305, y: 310 },
-      { x: 305, y: 428 },
-    ],
-    initialSlots: [0, 1],
-    waves: buildLevel3Waves(),
-    boss: enemy('boss', '冰霜巨龙', 4200, 26, 30, 14, 10),
+    routes: level3Routes,
+    plateau: level3Plateau,
+    slots: level3Slots,
+    initialSlots: [0, 5],
+    bossRoute: 'upper',
+    bossExpectedPower: 132.0,
+    waves: buildThemedWaves(
+      {
+        grunt: '霜原哥布林',
+        runner: '寒霜狼骑',
+        shield: '寒铁盾兽人',
+        shaman: '霜藤萨满',
+        elite: '霜符兽人',
+      },
+      1.0,
+      0,
+      1.0,
+    ),
+    boss: enemy('boss', '凛铁战王', 6400, 26, 30, 14, 14),
     baseMaxHp: 20,
     startingCrystals: 18,
-    eggFirstSpawnTicks: 84,
-    eggSpawnIntervalTicks: 246,
-    eggSpeed: 46,
-    eggBaseHp: 42,
-    eggHpPerWave: 9,
+    eggFirstSpawnTicks: 204,
+    eggIntervalTicksByWave: [528, 492, 456, 420, 384, 360, 336, 318, 312, 306, 300, 300],
+    eggSpeed: 44,
   },
 };
 

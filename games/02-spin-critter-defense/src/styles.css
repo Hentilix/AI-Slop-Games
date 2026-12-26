@@ -75,7 +75,8 @@ body {
 .hud-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  flex-wrap: wrap;
 }
 
 .hud-pill {
@@ -120,6 +121,13 @@ body {
 .crystal-pill {
   background: linear-gradient(180deg, #e0f2fe, #bae6fd);
   color: #075985;
+}
+
+.threat-pill {
+  background: linear-gradient(180deg, #fef3c7, #fca5a5);
+  color: #7f1d1d;
+  font-size: 11.5px;
+  padding: 3px 8px;
 }
 
 .icon-btn {
@@ -198,6 +206,32 @@ body {
   border-color: #475569;
 }
 
+.enhance-toast.toast-bound {
+  background: linear-gradient(180deg, #dcfce7, #d8b4fe);
+  color: #14532d;
+  border-color: #581c87;
+}
+
+.wave-banner {
+  position: absolute;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 28px);
+  padding: 6px 16px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #fef08a, #f59e0b);
+  color: #451a03;
+  border: 2.3px solid var(--ink);
+  box-shadow: 0 3px 0 rgba(24, 14, 7, 0.78), 0 8px 18px rgba(0, 0, 0, 0.3);
+  font-size: 13px;
+  font-weight: 900;
+  white-space: nowrap;
+  z-index: 8;
+  pointer-events: none;
+  animation: toastPop 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 @keyframes toastPop {
   from {
     opacity: 0;
@@ -247,7 +281,8 @@ body {
 .tower-identity {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 5px;
 }
 
 .tp-tier-badge {
@@ -264,6 +299,47 @@ body {
 
 .tp-tier-badge.is-mutation {
   background: #7e22ce;
+}
+
+.tp-elev-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1.5px solid var(--ink);
+  font-size: 10.5px;
+  font-weight: 900;
+  background: #fef3c7;
+  color: #78350f;
+}
+
+.tp-elev-badge.is-low {
+  background: #e0f2fe;
+  color: #0c4a6e;
+}
+
+.tp-elev-badge.is-bench {
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.tp-cross-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1.5px solid #581c87;
+  background: linear-gradient(180deg, #f3e8ff, #fde68a);
+  color: #4c1d95;
+  font-size: 10.5px;
+  font-weight: 900;
+}
+
+.tp-bound-alert {
+  margin-top: 3px;
+  font-size: 11px;
+  font-weight: 900;
+  color: #581c87;
 }
 
 .tp-name {

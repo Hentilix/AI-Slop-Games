@@ -63,6 +63,26 @@ export class SoundSynth {
         case 'enemyKilled':
           this.playEnemyKill(ev.kind === 'boss');
           break;
+        case 'enemyReviving':
+          this.playChime([196, 233.08, 293.66], 0.055, 'sawtooth', 0.075);
+          break;
+        case 'enemyRevived':
+          this.playChime([220, 277.18, 329.63, 440], 0.04, 'sawtooth', 0.09);
+          break;
+        case 'towerBound':
+          this.playChime([311.13, 246.94, 185], 0.045, 'sawtooth', 0.075);
+          break;
+        case 'towerUnbound':
+          this.playChime(
+            ev.reason === 'caster_killed' ? [440, 587.33, 783.99] : [392, 523.25],
+            0.038,
+            'triangle',
+            0.075,
+          );
+          break;
+        case 'waveCleared':
+          this.playChime([587.33, 739.99, 880, 1174.66], 0.045, 'triangle', 0.085);
+          break;
         case 'eggHatched':
           this.playChime([523.25, 659.25, 783.99, 1046.5], 0.045, 'triangle', 0.08);
           break;

@@ -7,7 +7,15 @@ import {
   SKILL_SPECS,
 } from '../config/constants.ts';
 import { getLevelConfig, LEVEL_LIST } from '../config/levels.ts';
-import type { EnhanceAffix, EnhanceAffixStat, GameEvent, GameState, LevelId, Pet, Skill } from '../sim/types.ts';
+import type {
+  EnhanceAffix,
+  EnhanceAffixStat,
+  GameEvent,
+  GameState,
+  LevelId,
+  Pet,
+  Skill,
+} from '../sim/types.ts';
 import { getBrowserStorage, loadProgress } from './progress.ts';
 
 export interface HudCallbacks {
@@ -53,6 +61,7 @@ export class HudController {
   private readonly hudDock: HTMLElement;
   private readonly towerPanel: HTMLElement;
   private readonly enhanceToast: HTMLElement;
+  private readonly waveBanner: HTMLElement;
   private readonly aimBanner: HTMLElement;
   private readonly menuOverlay: HTMLElement;
   private readonly pauseOverlay: HTMLElement;
@@ -64,15 +73,19 @@ export class HudController {
   private readonly hudWave: HTMLElement;
   private readonly hudHp: HTMLElement;
   private readonly hudCrystals: HTMLElement;
+  private readonly hudThreat: HTMLElement;
 
   private readonly btnPause: HTMLButtonElement;
   private readonly btnMute: HTMLButtonElement;
 
   private readonly tpTier: HTMLElement;
   private readonly tpName: HTMLElement;
+  private readonly tpElevation: HTMLElement;
+  private readonly tpCross: HTMLElement;
   private readonly tpStars: HTMLElement;
   private readonly tpStats: HTMLElement;
   private readonly tpAffixes: HTMLElement;
+  private readonly tpBoundAlert: HTMLElement;
   private readonly tpLockHint: HTMLElement;
   private readonly btnEnhance: HTMLButtonElement;
   private readonly btnEnhanceMain: HTMLElement;
@@ -81,8 +94,11 @@ export class HudController {
   private readonly skillButtons: Record<Skill, { btn: HTMLButtonElement; meta: HTMLElement; mask: HTMLElement }>;
 
   private readonly evolveTitle: HTMLElement;
+  private readonly evoMutName: HTMLElement;
+  private readonly evoSafeName: HTMLElement;
   private readonly evoChance: HTMLElement;
   private readonly evoMutDesc: HTMLElement;
+  private readonly evoSafeDesc: HTMLElement;
   private readonly btnEvoMutation: HTMLButtonElement;
   private readonly btnEvoSafe: HTMLButtonElement;
 
@@ -99,6 +115,7 @@ export class HudController {
   private lastEvolveKey = '';
   private lastResultKey = '';
   private toastTimerId: number | null = null;
+  private waveBannerTimerId: number | null = null;
 
   constructor(callbacks: HudCallbacks) {
     this.callbacks = callbacks;
@@ -107,6 +124,7 @@ export class HudController {
     this.hudDock = document.getElementById('hud-dock')!;
     this.towerPanel = document.getElementById('tower-panel')!;
     this.enhanceToast = document.getElementById('enhance-toast')!;
+    this.waveBanner = document.getElementById('wave-banner')!;
     this.aimBanner = document.getElementById('aim-banner')!;
     this.menuOverlay = document.getElementById('menu-overlay')!;
     this.pauseOverlay = document.getElementById('pause-overlay')!;
@@ -118,15 +136,19 @@ export class HudController {
     this.hudWave = document.getElementById('hud-wave')!;
     this.hudHp = document.getElementById('hud-hp')!;
     this.hudCrystals = document.getElementById('hud-crystals')!;
+    this.hudThreat = document.getElementById('hud-threat')!;
 
     this.btnPause = document.getElementById('btn-pause') as HTMLButtonElement;
     this.btnMute = document.getElementById('btn-mute') as HTMLButtonElement;
 
     this.tpTier = document.getElementById('tp-tier')!;
     this.tpName = document.getElementById('tp-name')!;
+    this.tpElevation = document.getElementById('tp-elevation')!;
+    this.tpCross = document.getElementById('tp-cross')!;
     this.tpStars = document.getElementById('tp-stars')!;
     this.tpStats = document.getElementById('tp-stats')!;
     this.tpAffixes = document.getElementById('tp-affixes')!;
+    this.tpBoundAlert = document.getElementById('tp-bound-alert')!;
     this.tpLockHint = document.getElementById('tp-lock-hint')!;
     this.btnEnhance = document.getElementById('btn-enhance') as HTMLButtonElement;
     this.btnEnhanceMain = document.getElementById('btn-enhance-main')!;
@@ -147,8 +169,11 @@ export class HudController {
     };
 
     this.evolveTitle = document.getElementById('evolve-title')!;
+    this.evoMutName = document.getElementById('evo-mut-name')!;
+    this.evoSafeName = document.getElementById('evo-safe-name')!;
     this.evoChance = document.getElementById('evo-chance')!;
     this.evoMutDesc = document.getElementById('evo-mut-desc')!;
+    this.evoSafeDesc = document.getElementById('evo-safe-desc')!;
     this.btnEvoMutation = document.getElementById('btn-evolve-mutation') as HTMLButtonElement;
     this.btnEvoSafe = document.getElementById('btn-evolve-safe') as HTMLButtonElement;
 
@@ -229,7 +254,7 @@ export class HudController {
 
   public showMenu(): void {
     this.renderLevelSelect();
-    this.clearToast();
+    this.clearToasts();
     this.menuOverlay.classList.remove('hidden');
     this.hudTop.classList.add('hidden');
     this.hudDock.classList.add('hidden');
@@ -241,7 +266,7 @@ export class HudController {
   }
 
   public showGame(): void {
-    this.clearToast();
+    this.clearToasts();
     this.menuOverlay.classList.add('hidden');
     this.hudTop.classList.remove('hidden');
     this.hudDock.classList.remove('hidden');
@@ -271,7 +296,6 @@ export class HudController {
       this.enhanceToast.textContent = `💨 [${ev.petName} Lv.${ev.tier}] 强化失败（消耗 ${ev.cost}💎，无降阶惩罚）`;
     }
 
-    // Restart pop animation cleanly for consecutive enhancements
     void this.enhanceToast.offsetWidth;
     this.enhanceToast.classList.remove('hidden');
     this.toastTimerId = window.setTimeout(() => {
@@ -280,12 +304,47 @@ export class HudController {
     }, 3500);
   }
 
-  private clearToast(): void {
+  public showBoundToast(message = '🌿 该塔正被藤蔓捆绑，禁止拖拽/合成（击杀藤蔓萨满可立刻解绑）'): void {
     if (this.toastTimerId !== null) {
       window.clearTimeout(this.toastTimerId);
       this.toastTimerId = null;
     }
+
+    this.enhanceToast.className = 'enhance-toast toast-bound';
+    this.enhanceToast.textContent = message;
+    void this.enhanceToast.offsetWidth;
+    this.enhanceToast.classList.remove('hidden');
+    this.toastTimerId = window.setTimeout(() => {
+      this.enhanceToast.classList.add('hidden');
+      this.toastTimerId = null;
+    }, 2400);
+  }
+
+  public showWaveBanner(ev: Extract<GameEvent, { type: 'waveCleared' }>): void {
+    if (this.waveBannerTimerId !== null) {
+      window.clearTimeout(this.waveBannerTimerId);
+      this.waveBannerTimerId = null;
+    }
+    this.waveBanner.textContent = `🏆 第 ${ev.wave} 波清空 +${ev.reward}💎`;
+    void this.waveBanner.offsetWidth;
+    this.waveBanner.classList.remove('hidden');
+    this.waveBannerTimerId = window.setTimeout(() => {
+      this.waveBanner.classList.add('hidden');
+      this.waveBannerTimerId = null;
+    }, 2600);
+  }
+
+  private clearToasts(): void {
+    if (this.toastTimerId !== null) {
+      window.clearTimeout(this.toastTimerId);
+      this.toastTimerId = null;
+    }
+    if (this.waveBannerTimerId !== null) {
+      window.clearTimeout(this.waveBannerTimerId);
+      this.waveBannerTimerId = null;
+    }
     this.enhanceToast.classList.add('hidden');
+    this.waveBanner.classList.add('hidden');
   }
 
   public update(state: Readonly<GameState>, aimingMeteor: boolean, selectedPetId: number | null): void {
@@ -297,34 +356,45 @@ export class HudController {
     this.hudHp.textContent = `${state.baseHp}/${state.maxBaseHp}`;
     this.hudCrystals.textContent = String(state.crystals);
 
+    if (state.waveThreatScale > 1.0) {
+      const armorNote = state.waveArmorBonus > 0 ? ` +${state.waveArmorBonus}甲` : '';
+      this.hudThreat.textContent = `⚠ 增援 ×${state.waveThreatScale.toFixed(2)}${armorNote}`;
+      this.hudThreat.classList.remove('hidden');
+    } else {
+      this.hudThreat.classList.add('hidden');
+    }
+
     this.aimBanner.classList.toggle('hidden', !aimingMeteor);
 
-    // 4 Active Skill Buttons
     this.updateSkillButton('knockback', state, false);
     this.updateSkillButton('slow', state, false);
     this.updateSkillButton('meteor', state, aimingMeteor);
     this.updateSkillButton('frenzy', state, false);
 
-    // Single-Tower Enhancement Panel
     const selectedPet = selectedPetId !== null ? state.pets.find((p) => p.id === selectedPetId) ?? null : null;
     this.currentSelectedPetId = selectedPet ? selectedPet.id : null;
     this.updateTowerPanel(state, selectedPet);
 
-    // Pause overlay
     this.pauseOverlay.classList.toggle('hidden', state.phase !== 'paused');
     this.btnPause.textContent = state.phase === 'paused' ? '▶' : '⏸';
 
-    // Evolution overlay
     if (state.phase === 'evolving' && state.pendingEvolution) {
       const pending = state.pendingEvolution;
       const key = `${pending.sourcePetId}:${pending.targetPetId}:${pending.tier}:${pending.mutationChance}`;
       if (this.lastEvolveKey !== key) {
         this.lastEvolveKey = key;
         const pct = Math.round(pending.mutationChance * 100);
+        const nextTier = pending.tier + 1;
         this.evolveTitle.textContent = `${pending.tier}阶 + ${pending.tier}阶 终极进化`;
+        this.evoMutName.textContent = nextTier === 5 ? '炎翼魔龙' : '圣翼龙王';
+        this.evoSafeName.textContent = nextTier === 5 ? '翡翠森卫' : '圣翼龙王';
         this.evoChance.textContent = `成功率 ${pct}%`;
         this.evoMutDesc.innerHTML =
-          `成功：T${pending.tier + 1} + <strong>1.5× 攻击力</strong><br />失败：降为 T${Math.max(1, pending.tier - 1)} 并返还 ${MUTATION_FAIL_REFUND}💎`;
+          `成功：T${nextTier} + <strong>1.5× 攻 + 🪽浮空跨层</strong><br />失败：降为 T${Math.max(1, pending.tier - 1)} 并返还 ${MUTATION_FAIL_REFUND}💎`;
+        this.evoSafeDesc.innerHTML =
+          nextTier >= 6
+            ? `100% 稳健晋升 T${nextTier} + <strong>🪽浮空跨层</strong><br />继承词条并重置本阶强化次数`
+            : `100% 稳健晋升同层强力守卫<br />继承词条并重置本阶强化次数`;
       }
       this.evolveOverlay.classList.remove('hidden');
     } else {
@@ -332,7 +402,6 @@ export class HudController {
       this.evolveOverlay.classList.add('hidden');
     }
 
-    // Result overlay
     if (state.phase === 'won' || state.phase === 'lost') {
       const key = `${state.levelId}:${state.phase}:${state.stars}:${state.kills}:${state.eggsHatched}:${state.totalCrystalsEarned}`;
       if (this.lastResultKey !== key) {
@@ -347,13 +416,13 @@ export class HudController {
             ? '满血完美防守！三颗星收入囊中！'
             : state.stars === 2
               ? '稳健击退 Boss！剩余半血以上获得二星。'
-              : '险胜过关！灵活换位抢蛋与单塔强化可冲击满星。'
-          : '怪物冲破了城堡大门，调整站位、合成节奏与技能时机再来一局！';
+              : '险胜过关！巧用崖边浮空跨层与技能斩杀萨满可冲击满星。'
+          : '怪物冲破了城堡大门，调整双路站位、进化路线与技能时机再来一局！';
 
         this.resultStats.innerHTML = `
           <div class="stat-box"><div class="stat-val">${state.kills}</div><div class="stat-lbl">击退怪物</div></div>
           <div class="stat-box"><div class="stat-val">${state.eggsHatched}</div><div class="stat-lbl">孵出宠物</div></div>
-          <div class="stat-box"><div class="stat-val">${state.totalCrystalsEarned}💎</div><div class="stat-lbl">累计掉钻</div></div>
+          <div class="stat-box"><div class="stat-val">${state.totalCrystalsEarned}💎</div><div class="stat-lbl">累计得钻</div></div>
         `;
         this.btnNextLevel.classList.toggle('hidden', !won || state.levelId >= 3);
       }
@@ -371,12 +440,25 @@ export class HudController {
     }
 
     this.towerPanel.classList.remove('hidden');
+    const level = getLevelConfig(state.levelId);
     const frenzyActive = state.activeEffects.frenzyTicks > 0;
     const stats = getPetEffectiveStats(pet, frenzyActive);
 
     this.tpTier.textContent = `T${pet.tier}`;
     this.tpTier.classList.toggle('is-mutation', pet.variant === 'mutation');
     this.tpName.textContent = stats.name;
+
+    if (pet.slotId === null) {
+      this.tpElevation.textContent = '待命台';
+      this.tpElevation.className = 'tp-elev-badge is-bench';
+    } else {
+      const slot = level.slots[pet.slotId];
+      const isHigh = slot.elevation === 1;
+      this.tpElevation.textContent = isHigh ? '▲ 高地' : '▼ 低谷';
+      this.tpElevation.className = isHigh ? 'tp-elev-badge' : 'tp-elev-badge is-low';
+    }
+
+    this.tpCross.classList.toggle('hidden', !stats.canCrossElevation);
     this.tpStars.textContent =
       pet.enhancements.totalSuccesses > 0 ? `★×${pet.enhancements.totalSuccesses}` : '';
 
@@ -388,6 +470,13 @@ export class HudController {
       spans[3].textContent = `×${stats.critMultiplier.toFixed(2)}`;
     }
     this.tpAffixes.textContent = summarizeEnhancements(pet);
+
+    if (pet.boundTicks > 0) {
+      this.tpBoundAlert.textContent = `🌿 藤蔓捆绑剩余 ${(pet.boundTicks / 60).toFixed(1)}s · 停止攻击/禁拖（杀萨满解绑）`;
+      this.tpBoundAlert.classList.remove('hidden');
+    } else {
+      this.tpBoundAlert.classList.add('hidden');
+    }
 
     if (pet.tier < 4) {
       this.tpLockHint.classList.remove('hidden');
@@ -404,7 +493,7 @@ export class HudController {
     const running = state.phase === 'running';
 
     if (maxed) {
-      this.btnEnhanceMain.textContent = `✨ 本阶已强化满`;
+      this.btnEnhanceMain.textContent = '✨ 本阶已强化满';
       this.btnEnhanceSub.textContent = `进度 ${MAX_ENHANCE_PER_TIER}/${MAX_ENHANCE_PER_TIER} · 进化后重置`;
       this.btnEnhance.disabled = true;
     } else {
