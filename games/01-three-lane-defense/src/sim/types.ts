@@ -72,6 +72,7 @@ export interface WeaponCrate {
   maxHp: number;
   targetTier: number; // next weapon tier, or MAX_WEAPON_TIER for overdrive
   isOverdrive: boolean;
+  overdriveLevel: number; // 0 for normal tiers, >=1 for procedural overdrive tiers
   visualKind: WeaponVisualKind;
   hitFlash: number;
   shake: number;

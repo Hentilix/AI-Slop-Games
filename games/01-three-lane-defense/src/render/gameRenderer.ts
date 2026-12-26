@@ -17,7 +17,7 @@ import {
   RIGHT_LANE_MAX_X,
   RIGHT_LANE_MIN_X,
 } from '../config/constants';
-import { WEAPONS, type WeaponVisualKind } from '../config/weapons';
+import { getOverdriveMeta, WEAPONS, type WeaponVisualKind } from '../config/weapons';
 import type { Enemy, SimEvent, SimState } from '../sim/types';
 import {
   createConveyorTexture,
@@ -67,8 +67,8 @@ interface EliteVisual {
   lastIsBoss: boolean;
 }
 
-const MAX_PARTICLES = 360;
-const MAX_RINGS = 18;
+const MAX_PARTICLES = 240;
+const MAX_RINGS = 12;
 const MAX_ELITES_POOL = 8;
 
 const BASE_CAM_POS = new THREE.Vector3(0, 21.5, 27.5);
@@ -103,6 +103,7 @@ export class GameRenderer {
   private crateLastHp = -1;
   private crateLastTier = -1;
   private crateLastOverdrive = false;
+  private crateLastOverdriveLevel = -1;
 
   // Elites pool (small count, each with billboard HP bar)
   private elitePool: EliteVisual[] = [];
@@ -129,7 +130,7 @@ export class GameRenderer {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -167,16 +168,17 @@ export class GameRenderer {
     const barrelGeo = new THREE.CylinderGeometry(0.11, 0.13, 0.62, 8);
     barrelGeo.rotateX(Math.PI / 2);
     const barrelMat = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
+      color: 0xffffff,
       roughness: 0.3,
       metalness: 0.6,
     });
     this.squadBarrelInst = new THREE.InstancedMesh(barrelGeo, barrelMat, MAX_VISUAL_SQUAD_UNITS);
     this.squadBarrelInst.castShadow = true;
     this.squadBarrelInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.squadBarrelInst.setColorAt(0, new THREE.Color(0x0f172a));
     this.scene.add(this.squadBarrelInst);
 
-    // 2. Normal Mobs InstancedMesh
+    // 2. Normal Mobs InstancedMesh (disable shadow casting on 400+ mobs for smooth mobile 60 FPS)
     const mobGeo = new THREE.CapsuleGeometry(0.27, 0.36, 4, 8);
     const mobMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -184,7 +186,7 @@ export class GameRenderer {
       metalness: 0.05,
     });
     this.mobInst = new THREE.InstancedMesh(mobGeo, mobMat, MAX_ENEMIES);
-    this.mobInst.castShadow = true;
+    this.mobInst.castShadow = false;
     this.mobInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mobInst.setColorAt(0, new THREE.Color(0xef4444));
     this.mobInst.count = 0;
@@ -689,17 +691,29 @@ export class GameRenderer {
       }
       this.squadBodyInst.setColorAt(i, this.tmpColor);
 
-      // Barrel
-      this.dummy.position.set(slot.x, 0.44 * scale, slot.z - 0.34 * scale + recoilZ);
+      // Barrel evolves in size & accent color with weapon tier + overdrive level
+      const tierGrowth = Math.min(1.65, 1 + state.weaponTier * 0.065 + state.overdriveLevel * 0.05);
+      const barrelLen = Math.min(1.85, 1 + state.weaponTier * 0.09 + state.overdriveLevel * 0.06);
+      this.dummy.position.set(slot.x, 0.44 * scale, slot.z - 0.34 * scale * barrelLen * 0.8 + recoilZ);
       this.dummy.rotation.set(0, 0, state.playerTilt);
-      this.dummy.scale.set(scale, scale, scale);
+      this.dummy.scale.set(scale * tierGrowth * 0.9, scale * tierGrowth * 0.9, scale * barrelLen);
       this.dummy.updateMatrix();
       this.squadBarrelInst.setMatrixAt(i, this.dummy.matrix);
+
+      if (state.overdriveLevel > 0) {
+        this.tmpColor.setHex(getOverdriveMeta(state.overdriveLevel).color);
+      } else if (state.weaponTier >= 2) {
+        this.tmpColor.setHex(WEAPONS[state.weaponTier].bulletColor);
+      } else {
+        this.tmpColor.setHex(0x1e293b);
+      }
+      this.squadBarrelInst.setColorAt(i, this.tmpColor);
     }
 
     this.squadBodyInst.instanceMatrix.needsUpdate = true;
     if (this.squadBodyInst.instanceColor) this.squadBodyInst.instanceColor.needsUpdate = true;
     this.squadBarrelInst.instanceMatrix.needsUpdate = true;
+    if (this.squadBarrelInst.instanceColor) this.squadBarrelInst.instanceColor.needsUpdate = true;
   }
 
   private syncEnemies(state: SimState): void {
@@ -839,10 +853,14 @@ export class GameRenderer {
     this.crateWeaponSlot.rotation.y = this.elapsedRender * 2.1;
     this.crateWeaponSlot.position.y = 3.05 + Math.sin(this.elapsedRender * 4.2) * 0.16;
 
-    if (this.crateWeaponKind !== crate.visualKind) {
+    if (
+      this.crateWeaponKind !== crate.visualKind ||
+      this.crateLastOverdriveLevel !== crate.overdriveLevel
+    ) {
       this.crateWeaponKind = crate.visualKind;
+      this.crateLastOverdriveLevel = crate.overdriveLevel;
       this.crateWeaponSlot.clear();
-      this.crateWeaponSlot.add(buildWeaponPreviewModel(crate.visualKind));
+      this.crateWeaponSlot.add(buildWeaponPreviewModel(crate.visualKind, crate.overdriveLevel));
     }
 
     const hpInt = Math.ceil(crate.hp);
@@ -854,7 +872,9 @@ export class GameRenderer {
       this.crateLastHp = hpInt;
       this.crateLastTier = crate.targetTier;
       this.crateLastOverdrive = crate.isOverdrive;
-      const title = crate.isOverdrive ? '火力超载 +25%' : WEAPONS[crate.targetTier].name;
+      const title = crate.isOverdrive
+        ? getOverdriveMeta(crate.overdriveLevel).name
+        : `T${crate.targetTier} ${WEAPONS[crate.targetTier].name}`;
       drawCrateFace(this.crateFaceCanvas, crate.hp, crate.maxHp, title, crate.isOverdrive);
     }
   }

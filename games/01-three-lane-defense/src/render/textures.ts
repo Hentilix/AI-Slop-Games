@@ -131,10 +131,20 @@ export function getReinforcementTileTexture(value: number): THREE.CanvasTexture 
   canvas.height = 160;
   const ctx = canvas.getContext('2d')!;
 
-  const isBig = value >= 2;
   const grad = ctx.createLinearGradient(0, 0, 0, 160);
-  grad.addColorStop(0, isBig ? '#22c55e' : '#38bdf8');
-  grad.addColorStop(1, isBig ? '#15803d' : '#0284c7');
+  if (value >= 4) {
+    grad.addColorStop(0, '#fbbf24');
+    grad.addColorStop(1, '#b45309');
+  } else if (value === 3) {
+    grad.addColorStop(0, '#c084fc');
+    grad.addColorStop(1, '#7e22ce');
+  } else if (value === 2) {
+    grad.addColorStop(0, '#22c55e');
+    grad.addColorStop(1, '#15803d');
+  } else {
+    grad.addColorStop(0, '#38bdf8');
+    grad.addColorStop(1, '#0284c7');
+  }
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 256, 160);
 
@@ -201,19 +211,22 @@ export function drawCrateFace(
 
   // Title banner
   ctx.fillStyle = 'rgba(0,0,0,0.45)';
-  ctx.fillRect(20, 22, canvas.width - 40, 44);
+  ctx.fillRect(16, 22, canvas.width - 32, 44);
   ctx.fillStyle = '#fde047';
-  ctx.font = '900 24px system-ui, "PingFang SC", sans-serif';
+  const titleFontSize = title.length > 9 ? 19 : 23;
+  ctx.font = `900 ${titleFontSize}px system-ui, "PingFang SC", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(title, canvas.width / 2, 44);
 
-  // Huge HP digits
+  // Huge HP digits (scales cleanly for 5-6 digit late-game crates)
+  const hpText = `${Math.ceil(hp)}`;
+  const hpFontSize = hpText.length >= 6 ? 58 : hpText.length === 5 ? 68 : hpText.length === 4 ? 80 : 92;
   ctx.fillStyle = '#ffffff';
-  ctx.font = '900 94px system-ui, sans-serif';
+  ctx.font = `900 ${hpFontSize}px system-ui, sans-serif`;
   ctx.shadowColor = 'rgba(0,0,0,0.65)';
   ctx.shadowBlur = 10;
-  ctx.fillText(`${Math.ceil(hp)}`, canvas.width / 2, 134);
+  ctx.fillText(hpText, canvas.width / 2, 134);
   ctx.shadowBlur = 0;
 
   // HP progress bar
@@ -286,13 +299,15 @@ export function drawEliteHpBar(
   ctx.fillRect(pad, 16, fillW, canvas.height - 32);
 
   // Numeric readout
+  const hpText = `${Math.ceil(hp)}`;
+  const hpFont = hpText.length >= 6 ? 28 : 34;
   ctx.fillStyle = '#ffffff';
-  ctx.font = '900 34px system-ui, sans-serif';
+  ctx.font = `900 ${hpFont}px system-ui, sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.shadowColor = 'rgba(0,0,0,0.9)';
   ctx.shadowBlur = 6;
-  ctx.fillText(`${Math.ceil(hp)}`, canvas.width / 2, canvas.height / 2 + 1);
+  ctx.fillText(hpText, canvas.width / 2, canvas.height / 2 + 1);
   ctx.shadowBlur = 0;
 
   texture.needsUpdate = true;

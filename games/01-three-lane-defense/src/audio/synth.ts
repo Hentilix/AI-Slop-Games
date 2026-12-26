@@ -5,6 +5,7 @@
 export class SoundSynth {
   private ctx: AudioContext | null = null;
   private muted = false;
+  private lastExplosionAt = 0;
 
   public unlock(): void {
     if (!this.ctx) {
@@ -33,8 +34,14 @@ export class SoundSynth {
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
 
-    const baseFreq = weaponTier === 4 ? 150 : weaponTier === 3 ? 680 : 320 + weaponTier * 45;
-    osc.type = weaponTier >= 3 ? 'sawtooth' : 'triangle';
+    const clampedTier = Math.min(12, Math.max(0, weaponTier));
+    const baseFreq =
+      clampedTier === 4
+        ? 150
+        : clampedTier === 3 || clampedTier === 8
+          ? 660
+          : 300 + (clampedTier % 6) * 52;
+    osc.type = clampedTier >= 3 ? 'sawtooth' : 'triangle';
     osc.frequency.setValueAtTime(baseFreq, now);
     osc.frequency.exponentialRampToValueAtTime(Math.max(60, baseFreq * 0.32), now + 0.055);
 
@@ -100,6 +107,9 @@ export class SoundSynth {
   public playExplosion(big = false): void {
     if (this.muted || !this.ctx) return;
     const now = this.ctx.currentTime;
+    // Throttle rapid AOE explosions so mobile WebAudio never spawns dozens of nodes per frame
+    if (!big && now - this.lastExplosionAt < 0.065) return;
+    this.lastExplosionAt = now;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
 

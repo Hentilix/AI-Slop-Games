@@ -1,4 +1,4 @@
-import { WEAPONS } from '../config/weapons';
+import { getOverdriveMeta, WEAPONS } from '../config/weapons';
 import { TOTAL_CAMPAIGN_WAVES } from '../config/waves';
 import type { SimState } from '../sim/types';
 
@@ -133,13 +133,15 @@ export class GameHud {
     this.hpTextEl.textContent = `${state.defenseHp}/${state.maxDefenseHp}`;
 
     const weapon = WEAPONS[state.weaponTier];
-    this.weaponTierEl.textContent = `T${weapon.tier}`;
-    this.weaponNameEl.textContent = weapon.name;
-
     if (state.overdriveLevel > 0) {
-      this.overdriveEl.textContent = `超载 x${state.overdriveLevel}`;
+      const meta = getOverdriveMeta(state.overdriveLevel);
+      this.weaponTierEl.textContent = `T${weapon.tier + state.overdriveLevel}`;
+      this.weaponNameEl.textContent = meta.name;
+      this.overdriveEl.textContent = `伤害 x${state.damageMultiplier.toFixed(1)}`;
       this.overdriveEl.classList.remove('hidden');
     } else {
+      this.weaponTierEl.textContent = `T${weapon.tier}`;
+      this.weaponNameEl.textContent = weapon.name;
       this.overdriveEl.classList.add('hidden');
     }
 
@@ -180,12 +182,14 @@ export class GameHud {
     }
 
     const weapon = WEAPONS[state.weaponTier];
+    const displayWeaponName =
+      state.overdriveLevel > 0 ? getOverdriveMeta(state.overdriveLevel).name : weapon.name;
     this.overlayStatsEl.classList.remove('hidden');
     this.overlayStatsEl.innerHTML = `
       <div class="stat-item"><span class="k">到达波次</span><span class="v">Wave ${state.wave}</span></div>
       <div class="stat-item"><span class="k">击杀总数</span><span class="v">${state.stats.kills}</span></div>
       <div class="stat-item"><span class="k">峰值兵力</span><span class="v">${state.stats.peakSquad}</span></div>
-      <div class="stat-item"><span class="k">最高武器</span><span class="v">${weapon.name}</span></div>
+      <div class="stat-item"><span class="k">最高武器</span><span class="v">${displayWeaponName}</span></div>
     `;
 
     if (state.phase === 'victory') {
@@ -198,8 +202,8 @@ export class GameHud {
       this.overlayTitleEl.textContent = '💥 防线崩塌';
       this.overlayDescEl.textContent =
         state.stats.cratesBroken === 0
-          ? '提示：先去左栏接几个 +1，再去右栏把第一个 25 HP 武器箱打爆！'
-          : '精英怪逼近时别贪武器箱，优先回中路集火！';
+          ? '提示：先去左栏接几个 +1，再去右栏把第一个武器箱打爆提火力！'
+          : '精英怪血厚且碰线即团灭，逼近时别贪武器箱，优先回中路集火！';
       this.primaryBtn.textContent = '再战一局';
       this.secondaryBtn.classList.add('hidden');
     }

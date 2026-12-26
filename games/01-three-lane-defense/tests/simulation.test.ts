@@ -3,13 +3,14 @@ import {
   DEFENSE_LINE_Z,
   INITIAL_DEFENSE_HP,
   LEFT_LANE_CENTER_X,
+  MAX_BULLETS,
   MAX_VISUAL_SQUAD_UNITS,
   PLAYER_Z,
   RIGHT_LANE_CENTER_X,
   SIM_DT,
 } from '../src/config/constants';
-import { MAX_WEAPON_TIER, WEAPONS } from '../src/config/weapons';
-import { TOTAL_CAMPAIGN_WAVES } from '../src/config/waves';
+import { getOverdriveMeta, MAX_WEAPON_TIER, WEAPONS } from '../src/config/weapons';
+import { CAMPAIGN_WAVES, TOTAL_CAMPAIGN_WAVES } from '../src/config/waves';
 import { GameSimulation } from '../src/sim/simulation';
 
 function stepSeconds(sim: GameSimulation, seconds: number): void {
@@ -161,7 +162,7 @@ describe('Three-Lane Defense Simulation', () => {
     expect(sim.state.wave).toBe(TOTAL_CAMPAIGN_WAVES + 1);
   });
 
-  test('breaking max-tier crate transitions to repeatable Overdrive damage crates', () => {
+  test('breaking max-tier crate transitions to repeatable evolving Overdrive crates', () => {
     const sim = new GameSimulation(88);
     sim.startGame();
     sim.state.weaponTier = MAX_WEAPON_TIER;
@@ -173,7 +174,8 @@ describe('Three-Lane Defense Simulation', () => {
       maxHp: 10,
       targetTier: MAX_WEAPON_TIER,
       isOverdrive: true,
-      visualKind: 'gatling',
+      overdriveLevel: 1,
+      visualKind: 'overdrive',
       hitFlash: 0,
       shake: 0,
     };
@@ -185,7 +187,53 @@ describe('Three-Lane Defense Simulation', () => {
     expect(sim.state.overdriveLevel).toBeGreaterThanOrEqual(1);
     expect(sim.state.damageMultiplier).toBeGreaterThan(1.0);
     expect(sim.state.crate.isOverdrive).toBe(true);
-    expect(sim.state.crate.hp).toBeGreaterThan(1000);
+    expect(sim.state.crate.visualKind).toBe('overdrive');
+    expect(sim.state.crate.overdriveLevel).toBe(sim.state.overdriveLevel + 1);
+    expect(sim.state.crate.hp).toBeGreaterThan(50000);
+    expect(getOverdriveMeta(1).name).not.toBe(getOverdriveMeta(2).name);
+  });
+
+  test('volley consolidation caps late-game bullet count while preserving full squad DPS', () => {
+    const sim = new GameSimulation(99);
+    sim.startGame();
+    sim.state.weaponTier = 5; // Gatling (highest fireRate)
+    sim.debugAddSquad(119); // squadCount = 120
+    sim.setTargetX(0);
+
+    let peakBullets = 0;
+    for (let i = 0; i < 180; i++) {
+      sim.step(SIM_DT);
+      if (sim.state.bullets.length > peakBullets) {
+        peakBullets = sim.state.bullets.length;
+      }
+    }
+
+    // Active bullets stay well below lag thresholds even at 120 soldiers on Gatling
+    expect(peakBullets).toBeLessThan(150);
+    expect(peakBullets).toBeLessThan(MAX_BULLETS);
+
+    // Verify per-volley damage equals exact weapon.damage * squadCount
+    const singleShotSim = new GameSimulation(101);
+    singleShotSim.startGame();
+    singleShotSim.state.weaponTier = 3; // Railgun (1 pellet, no splash)
+    singleShotSim.debugAddSquad(79); // squadCount = 80
+    singleShotSim.state.fireCooldown = 0;
+    singleShotSim.step(SIM_DT);
+    const totalVolleyDmg = singleShotSim.state.bullets.reduce((acc, b) => acc + b.damage, 0);
+    expect(totalVolleyDmg).toBeCloseTo(WEAPONS[3].damage * 80, 4);
+  });
+
+  test('waves deliver dense horde counts, high-HP elites, and +1->+2->+3->+4 left progression', () => {
+    expect(WEAPONS.length).toBe(10);
+    expect(CAMPAIGN_WAVES[0].mobCount).toBeGreaterThanOrEqual(50);
+    expect(CAMPAIGN_WAVES[2].eliteHp).toBeGreaterThanOrEqual(1200);
+    expect(CAMPAIGN_WAVES[9].eliteHp).toBeGreaterThanOrEqual(80000);
+
+    const tileValues = new Set(CAMPAIGN_WAVES.map((w) => w.leftTileValue));
+    expect(tileValues.has(1)).toBe(true);
+    expect(tileValues.has(2)).toBe(true);
+    expect(tileValues.has(3)).toBe(true);
+    expect(tileValues.has(4)).toBe(true);
   });
 
   test('deterministic RNG produces identical states across two runs with same seed', () => {
