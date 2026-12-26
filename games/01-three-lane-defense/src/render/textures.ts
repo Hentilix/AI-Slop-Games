@@ -1,0 +1,299 @@
+import * as THREE from 'three';
+
+export function createHazardStripeTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.fillStyle = '#18181b';
+  const stripeW = 36;
+  for (let x = -64; x < canvas.width + 64; x += stripeW * 2) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x + stripeW, 0);
+    ctx.lineTo(x + stripeW - 36, canvas.height);
+    ctx.lineTo(x - 36, canvas.height);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 1);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function createConveyorTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#1e3a5f';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Subtle side rails
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(0, 0, 12, 256);
+  ctx.fillRect(244, 0, 12, 256);
+
+  // Downward-pointing chevrons
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+  ctx.lineWidth = 18;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (const y of [64, 192]) {
+    ctx.beginPath();
+    ctx.moveTo(46, y - 34);
+    ctx.lineTo(128, y + 26);
+    ctx.lineTo(210, y - 34);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, 12);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function createRoadTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#272c3a';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Subtle asphalt grain
+  ctx.fillStyle = 'rgba(255,255,255,0.025)';
+  for (let i = 0; i < 180; i++) {
+    const x = (i * 73) % 256;
+    const y = (i * 137) % 256;
+    ctx.fillRect(x, y, 3, 3);
+  }
+
+  // Center dashed road line
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.fillRect(123, 20, 10, 96);
+  ctx.fillRect(123, 148, 10, 96);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, 10);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function createRightLaneTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#2e2447';
+  ctx.fillRect(0, 0, 256, 256);
+
+  ctx.strokeStyle = 'rgba(192, 132, 252, 0.25)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(12, 12, 232, 232);
+
+  ctx.fillStyle = '#a855f7';
+  ctx.fillRect(0, 0, 10, 256);
+  ctx.fillRect(246, 0, 10, 256);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, 10);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const tileTextureCache = new Map<number, THREE.CanvasTexture>();
+
+export function getReinforcementTileTexture(value: number): THREE.CanvasTexture {
+  const cached = tileTextureCache.get(value);
+  if (cached) return cached;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 160;
+  const ctx = canvas.getContext('2d')!;
+
+  const isBig = value >= 2;
+  const grad = ctx.createLinearGradient(0, 0, 0, 160);
+  grad.addColorStop(0, isBig ? '#22c55e' : '#38bdf8');
+  grad.addColorStop(1, isBig ? '#15803d' : '#0284c7');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 160);
+
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(8, 8, 240, 144);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 92px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0,0,0,0.45)';
+  ctx.shadowBlur = 8;
+  ctx.fillText(`+${value}`, 128, 86);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tileTextureCache.set(value, tex);
+  return tex;
+}
+
+export interface DynamicLabelCanvas {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  texture: THREE.CanvasTexture;
+}
+
+export function createDynamicLabelCanvas(width = 256, height = 256): DynamicLabelCanvas {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d')!;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return { canvas, ctx, texture };
+}
+
+export function drawCrateFace(
+  dlc: DynamicLabelCanvas,
+  hp: number,
+  maxHp: number,
+  title: string,
+  isOverdrive: boolean,
+): void {
+  const { ctx, canvas, texture } = dlc;
+  const ratio = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
+
+  // Background shifts warmer as crate approaches breaking
+  const bg = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  if (isOverdrive) {
+    bg.addColorStop(0, '#92400e');
+    bg.addColorStop(1, '#451a03');
+  } else {
+    bg.addColorStop(0, ratio < 0.35 ? '#7f1d1d' : '#312e81');
+    bg.addColorStop(1, ratio < 0.35 ? '#450a0a' : '#1e1b4b');
+  }
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Outer metallic frame
+  ctx.strokeStyle = isOverdrive ? '#fbbf24' : '#a855f7';
+  ctx.lineWidth = 14;
+  ctx.strokeRect(10, 10, canvas.width - 20, canvas.height - 20);
+
+  // Title banner
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.fillRect(20, 22, canvas.width - 40, 44);
+  ctx.fillStyle = '#fde047';
+  ctx.font = '900 24px system-ui, "PingFang SC", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(title, canvas.width / 2, 44);
+
+  // Huge HP digits
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 94px system-ui, sans-serif';
+  ctx.shadowColor = 'rgba(0,0,0,0.65)';
+  ctx.shadowBlur = 10;
+  ctx.fillText(`${Math.ceil(hp)}`, canvas.width / 2, 134);
+  ctx.shadowBlur = 0;
+
+  // HP progress bar
+  const barX = 28;
+  const barY = 198;
+  const barW = canvas.width - 56;
+  const barH = 26;
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  ctx.fillRect(barX, barY, barW, barH);
+  ctx.fillStyle = ratio < 0.35 ? '#ef4444' : isOverdrive ? '#f59e0b' : '#38bdf8';
+  ctx.fillRect(barX, barY, barW * ratio, barH);
+
+  texture.needsUpdate = true;
+}
+
+export function drawBlockerFace(dlc: DynamicLabelCanvas, hp: number, maxHp: number): void {
+  const { ctx, canvas, texture } = dlc;
+  const ratio = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
+
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(8, 8, canvas.width - 16, canvas.height - 16);
+
+  ctx.fillStyle = '#7dd3fc';
+  ctx.font = '900 22px system-ui, "PingFang SC", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('打碎解锁增援', canvas.width / 2, 34);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 66px system-ui, sans-serif';
+  ctx.fillText(`${Math.ceil(hp)}`, canvas.width / 2, 92);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  ctx.fillRect(20, 132, canvas.width - 40, 16);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(20, 132, (canvas.width - 40) * ratio, 16);
+
+  texture.needsUpdate = true;
+}
+
+export function drawEliteHpBar(
+  dlc: DynamicLabelCanvas,
+  hp: number,
+  maxHp: number,
+  isBoss: boolean,
+): void {
+  const { ctx, canvas, texture } = dlc;
+  const ratio = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Rounded dark pill
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+  ctx.fillRect(6, 10, canvas.width - 12, canvas.height - 20);
+  ctx.strokeStyle = isBoss ? '#fde047' : '#f97316';
+  ctx.lineWidth = 5;
+  ctx.strokeRect(6, 10, canvas.width - 12, canvas.height - 20);
+
+  // Fill
+  const pad = 12;
+  const fillW = (canvas.width - pad * 2) * ratio;
+  const grad = ctx.createLinearGradient(0, 0, canvas.width, 0);
+  grad.addColorStop(0, '#ef4444');
+  grad.addColorStop(1, isBoss ? '#facc15' : '#f97316');
+  ctx.fillStyle = grad;
+  ctx.fillRect(pad, 16, fillW, canvas.height - 32);
+
+  // Numeric readout
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 34px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0,0,0,0.9)';
+  ctx.shadowBlur = 6;
+  ctx.fillText(`${Math.ceil(hp)}`, canvas.width / 2, canvas.height / 2 + 1);
+  ctx.shadowBlur = 0;
+
+  texture.needsUpdate = true;
+}

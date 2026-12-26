@@ -1,0 +1,207 @@
+import { WEAPONS } from '../config/weapons';
+import { TOTAL_CAMPAIGN_WAVES } from '../config/waves';
+import type { SimState } from '../sim/types';
+
+interface FloatingItem {
+  el: HTMLDivElement;
+  x: number;
+  y: number;
+  vy: number;
+  age: number;
+  maxAge: number;
+}
+
+export interface HudCallbacks {
+  onStartOrRestart: () => void;
+  onEnterEndless: () => void;
+  onToggleMute: () => boolean;
+  onDebugSkipWave: () => void;
+  onDebugAddSquad: () => void;
+}
+
+export class GameHud {
+  private hudEl = document.getElementById('hud')!;
+  private waveEl = document.getElementById('hud-wave')!;
+  private squadEl = document.getElementById('hud-squad')!;
+  private hpFillEl = document.getElementById('hud-hp-fill')!;
+  private hpTextEl = document.getElementById('hud-hp-text')!;
+  private weaponTierEl = document.getElementById('hud-weapon-tier')!;
+  private weaponNameEl = document.getElementById('hud-weapon-name')!;
+  private overdriveEl = document.getElementById('hud-overdrive')!;
+  private eliteBannerEl = document.getElementById('elite-banner')!;
+  private upgradeToastEl = document.getElementById('upgrade-toast')!;
+  private floatingLayer = document.getElementById('floating-layer')!;
+  private debugPanel = document.getElementById('debug-panel')!;
+  private muteBtn = document.getElementById('btn-mute') as HTMLButtonElement;
+
+  private overlayEl = document.getElementById('overlay')!;
+  private overlayTitleEl = document.getElementById('overlay-title')!;
+  private overlayDescEl = document.getElementById('overlay-desc')!;
+  private overlayStatsEl = document.getElementById('overlay-stats')!;
+  private primaryBtn = document.getElementById('btn-primary') as HTMLButtonElement;
+  private secondaryBtn = document.getElementById('btn-secondary') as HTMLButtonElement;
+
+  private toastTimer = 0;
+  private lastPhase = '';
+  private floats: FloatingItem[] = [];
+  private debugEnabled: boolean;
+  private debugTextEl: HTMLDivElement | null = null;
+
+  constructor(callbacks: HudCallbacks) {
+    this.primaryBtn.addEventListener('click', () => callbacks.onStartOrRestart());
+    this.secondaryBtn.addEventListener('click', () => callbacks.onEnterEndless());
+    this.muteBtn.addEventListener('click', () => {
+      const muted = callbacks.onToggleMute();
+      this.muteBtn.textContent = muted ? '🔇' : '🔊';
+    });
+
+    this.debugEnabled = new URLSearchParams(window.location.search).get('debug') === '1';
+    if (this.debugEnabled) {
+      this.debugPanel.classList.remove('hidden');
+      this.debugTextEl = document.createElement('div');
+      this.debugPanel.appendChild(this.debugTextEl);
+
+      const skipBtn = document.createElement('button');
+      skipBtn.textContent = '跳波';
+      skipBtn.onclick = () => callbacks.onDebugSkipWave();
+      const addBtn = document.createElement('button');
+      addBtn.textContent = '+10兵';
+      addBtn.onclick = () => callbacks.onDebugAddSquad();
+      this.debugPanel.appendChild(skipBtn);
+      this.debugPanel.appendChild(addBtn);
+    }
+  }
+
+  public showUpgradeToast(text: string): void {
+    this.upgradeToastEl.textContent = text;
+    this.upgradeToastEl.classList.remove('hidden');
+    this.toastTimer = 2.0;
+  }
+
+  public spawnFloatingText(screenX: number, screenY: number, text: string, colorHex: string): void {
+    if (this.floats.length > 24) return;
+    const el = document.createElement('div');
+    el.className = 'float-text';
+    el.textContent = text;
+    el.style.color = colorHex;
+    el.style.left = `${screenX}px`;
+    el.style.top = `${screenY}px`;
+    this.floatingLayer.appendChild(el);
+    this.floats.push({ el, x: screenX, y: screenY, vy: -58, age: 0, maxAge: 0.72 });
+  }
+
+  public update(state: SimState, dt: number, fps: number, drawCalls: number): void {
+    // Update floating text animations
+    for (let i = this.floats.length - 1; i >= 0; i--) {
+      const f = this.floats[i];
+      f.age += dt;
+      if (f.age >= f.maxAge) {
+        f.el.remove();
+        this.floats.splice(i, 1);
+        continue;
+      }
+      f.y += f.vy * dt;
+      const alpha = 1 - f.age / f.maxAge;
+      f.el.style.top = `${f.y}px`;
+      f.el.style.opacity = `${alpha.toFixed(2)}`;
+    }
+
+    if (this.toastTimer > 0) {
+      this.toastTimer = Math.max(0, this.toastTimer - dt);
+      if (this.toastTimer === 0) {
+        this.upgradeToastEl.classList.add('hidden');
+      }
+    }
+
+    // Phase transitions
+    if (state.phase !== this.lastPhase) {
+      this.lastPhase = state.phase;
+      this.syncOverlay(state);
+    }
+
+    if (state.phase === 'title') return;
+
+    this.hudEl.classList.remove('hidden');
+    this.waveEl.textContent = state.endlessMode
+      ? `∞ ${state.wave}`
+      : `${state.wave} / ${TOTAL_CAMPAIGN_WAVES}`;
+    this.squadEl.textContent = `${state.squadCount}`;
+
+    const hpPct = Math.max(0, Math.min(100, (state.defenseHp / state.maxDefenseHp) * 100));
+    this.hpFillEl.style.width = `${hpPct}%`;
+    this.hpFillEl.classList.toggle('low', hpPct <= 35);
+    this.hpTextEl.textContent = `${state.defenseHp}/${state.maxDefenseHp}`;
+
+    const weapon = WEAPONS[state.weaponTier];
+    this.weaponTierEl.textContent = `T${weapon.tier}`;
+    this.weaponNameEl.textContent = weapon.name;
+
+    if (state.overdriveLevel > 0) {
+      this.overdriveEl.textContent = `超载 x${state.overdriveLevel}`;
+      this.overdriveEl.classList.remove('hidden');
+    } else {
+      this.overdriveEl.classList.add('hidden');
+    }
+
+    if (state.waveBannerTimer > 0 || state.defenseAlertTimer > 0.25) {
+      this.eliteBannerEl.classList.remove('hidden');
+      this.eliteBannerEl.textContent =
+        state.defenseAlertTimer > 0.25 ? '🚨 精英怪逼近警戒线！快集火！' : '⚠️ 精英怪来袭！碰线即团灭！';
+    } else {
+      this.eliteBannerEl.classList.add('hidden');
+    }
+
+    if (this.debugEnabled && this.debugTextEl) {
+      this.debugTextEl.innerHTML =
+        `FPS: ${fps.toFixed(0)} | DC: ${drawCalls}<br>` +
+        `Mobs: ${state.enemies.length} | Bullets: ${state.bullets.length} | Slots: ${state.squadSlots.length}`;
+    }
+  }
+
+  private syncOverlay(state: SimState): void {
+    if (state.phase === 'playing') {
+      this.overlayEl.classList.add('hidden');
+      this.hudEl.classList.remove('hidden');
+      return;
+    }
+
+    this.overlayEl.classList.remove('hidden');
+
+    if (state.phase === 'title') {
+      this.hudEl.classList.add('hidden');
+      this.overlayTitleEl.textContent = '三栏守关';
+      this.overlayDescEl.innerHTML =
+        '把推特假广告做成真游戏。<br />' +
+        '<strong>左栏</strong>滑过去接 <code>+1</code> 堆人海，<strong>中栏</strong>守住怪潮与精英，<strong>右栏</strong>把武器箱打到 <code>0 HP</code> 瞬间质变！';
+      this.overlayStatsEl.classList.add('hidden');
+      this.primaryBtn.textContent = '开始守关';
+      this.secondaryBtn.classList.add('hidden');
+      return;
+    }
+
+    const weapon = WEAPONS[state.weaponTier];
+    this.overlayStatsEl.classList.remove('hidden');
+    this.overlayStatsEl.innerHTML = `
+      <div class="stat-item"><span class="k">到达波次</span><span class="v">Wave ${state.wave}</span></div>
+      <div class="stat-item"><span class="k">击杀总数</span><span class="v">${state.stats.kills}</span></div>
+      <div class="stat-item"><span class="k">峰值兵力</span><span class="v">${state.stats.peakSquad}</span></div>
+      <div class="stat-item"><span class="k">最高武器</span><span class="v">${weapon.name}</span></div>
+    `;
+
+    if (state.phase === 'victory') {
+      this.overlayTitleEl.textContent = '🎉 守关成功！';
+      this.overlayDescEl.textContent = '你真正打穿了广告里永远卡在 1 HP 的终极关！';
+      this.primaryBtn.textContent = '再来一局';
+      this.secondaryBtn.textContent = '继续挑战无尽模式';
+      this.secondaryBtn.classList.remove('hidden');
+    } else {
+      this.overlayTitleEl.textContent = '💥 防线崩塌';
+      this.overlayDescEl.textContent =
+        state.stats.cratesBroken === 0
+          ? '提示：先去左栏接几个 +1，再去右栏把第一个 25 HP 武器箱打爆！'
+          : '精英怪逼近时别贪武器箱，优先回中路集火！';
+      this.primaryBtn.textContent = '再战一局';
+      this.secondaryBtn.classList.add('hidden');
+    }
+  }
+}
