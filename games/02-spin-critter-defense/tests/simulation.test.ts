@@ -17,6 +17,7 @@ import {
   getEggHpForWave,
   getEnhanceCost,
   getEnhanceSuccessRate,
+  getMeteorDamageForWave,
   getMutationChance,
   getPetEffectiveStats,
   getPetTierSpec,
@@ -47,6 +48,22 @@ function polylineLength(points: PathWaypoint[]): number {
     total += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
   }
   return total;
+}
+
+function pointToSegmentDist(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-9) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
 interface PlaythroughOptions {
@@ -83,11 +100,11 @@ function runPlaythrough(
     upper: polylineLength(level.routes.upper),
     lower: polylineLength(level.routes.lower),
   };
-  const lowOrder = levelId === 3 ? [1, 3, 4, 0, 2] : [0, 4, 1, 3, 2];
+  const lowOrder = levelId === 3 ? [0, 3, 4, 1, 2] : [0, 4, 1, 3, 2];
   const highOrder = levelId === 3 ? [6, 7, 5, 9, 8] : [5, 6, 9, 8, 7];
 
   const allEvents: GameEvent[] = [];
-  const maxTicks = options.maxTicks ?? 48000;
+  const maxTicks = options.maxTicks ?? 60000;
   const delayDefenseTicks = options.delayDefenseTicks ?? 0;
   const evolutionStrategy = options.evolutionStrategy ?? 'safe';
   const useSkills = options.useSkills ?? true;
@@ -1005,30 +1022,54 @@ describe('5. Tightened Economy Ledger, Adaptive Scaling, and Egg Pacing Floor', 
     expect(sim.state.waveThreatScale).toBe(1);
   });
 
-  test('all levels enforce eggIntervalTicks >= 300 (5.0s), egg HP steepens by wave, and hatching 4 eggs in W12 takes >= 1200 ticks (20s)', () => {
+  test('all levels enforce 20 waves, hand-painted maps, geometry clearances, eggIntervalTicks >= 300, steepened egg HP, and >= 1200 ticks for 4 eggs in W20', () => {
     expect(getEggHpForWave(1)).toBe(42);
     expect(getEggHpForWave(4)).toBe(102);
     expect(getEggHpForWave(8)).toBe(262);
     expect(getEggHpForWave(12)).toBe(582);
+    expect(getEggHpForWave(16)).toBe(1254);
+    expect(getEggHpForWave(20)).toBe(2470);
 
     for (const lvl of LEVEL_LIST) {
-      expect(lvl.waves.length).toBe(12);
-      expect(lvl.eggIntervalTicksByWave.length).toBe(12);
+      expect(lvl.waves.length).toBe(20);
+      expect(lvl.eggIntervalTicksByWave.length).toBe(20);
+      expect(lvl.hasHandPaintedMap).toBe(true);
       for (const interval of lvl.eggIntervalTicksByWave) {
         expect(interval).toBeGreaterThanOrEqual(MIN_EGG_INTERVAL_TICKS);
       }
+
+      let minSlotRoad = Infinity;
+      for (const route of [lvl.routes.upper, lvl.routes.lower]) {
+        for (let i = 0; i < route.length - 1; i += 1) {
+          const a = route[i];
+          const b = route[i + 1];
+          for (const s of lvl.slots) {
+            minSlotRoad = Math.min(minSlotRoad, pointToSegmentDist(s.x, s.y, a.x, a.y, b.x, b.y));
+          }
+        }
+      }
+      expect(minSlotRoad).toBeGreaterThanOrEqual(52);
+
+      let minSlotSlot = Infinity;
+      for (let i = 0; i < lvl.slots.length; i += 1) {
+        for (let j = i + 1; j < lvl.slots.length; j += 1) {
+          const d = Math.hypot(lvl.slots[i].x - lvl.slots[j].x, lvl.slots[i].y - lvl.slots[j].y);
+          minSlotSlot = Math.min(minSlotSlot, d);
+        }
+      }
+      expect(minSlotSlot).toBeGreaterThanOrEqual(100);
     }
 
     const run = runPlaythrough(1, 202601, {
-      stopAtWave: 12,
+      stopAtWave: 20,
       evolutionStrategy: 'safe',
       useEnhance: true,
       useSkills: true,
     });
     const sim = run.sim;
-    expect(sim.state.wave).toBe(12);
+    expect(sim.state.wave).toBe(20);
 
-    // Start timing from a fresh W12 egg spawn (0 progress toward the next 4 eggs needed for a new T3)
+    // Start timing from a fresh W20 egg spawn (0 progress toward the next 4 eggs needed for a new T3)
     const seenEggIds = new Set(sim.state.eggs.map((g) => g.id));
     let anchorEggId: number | null = null;
     let measureStartTick: number | null = null;
@@ -1060,7 +1101,7 @@ describe('5. Tightened Economy Ledger, Adaptive Scaling, and Egg Pacing Floor', 
     expect(elapsedTicksForFourEggs).toBeGreaterThanOrEqual(1200);
   });
 
-  test('L1 economy ledger: normal kills=0, elite=3, boss=10, 12 exact waveCleared bounties (W1-8=20, W9-12=25), full clear totalCrystalsEarned === 318', () => {
+  test('L1 economy ledger: normal kills=0, elite=3, boss=10, 20 exact waveCleared bounties (W1-10=20, W11-20=25), full clear totalCrystalsEarned === 598', () => {
     const { sim, events } = runPlaythrough(1, 202601, { evolutionStrategy: 'safe' });
     expect(sim.state.phase).toBe('won');
     expect(sim.state.baseHp).toBe(sim.state.maxBaseHp);
@@ -1092,16 +1133,16 @@ describe('5. Tightened Economy Ledger, Adaptive Scaling, and Egg Pacing Floor', 
       }
     }
 
-    expect(clearedWaves).toHaveLength(12);
-    expect(new Set(clearedWaves.map((w) => w.wave)).size).toBe(12);
+    expect(clearedWaves).toHaveLength(20);
+    expect(new Set(clearedWaves.map((w) => w.wave)).size).toBe(20);
     for (const cw of clearedWaves) {
-      expect(cw.reward).toBe(cw.wave <= 8 ? 20 : 25);
+      expect(cw.reward).toBe(cw.wave <= 10 ? 20 : 25);
     }
 
-    expect(eliteKills).toBe(16);
+    expect(eliteKills).toBe(46);
     expect(bossKills).toBe(1);
-    expect(normalKills).toBeGreaterThan(200);
-    expect(sim.state.totalCrystalsEarned).toBe(318);
+    expect(normalKills).toBe(481);
+    expect(sim.state.totalCrystalsEarned).toBe(598);
     expect(critHits).toBeGreaterThan(0);
     expect(nonCritHits).toBeGreaterThan(0);
   });
@@ -1513,8 +1554,14 @@ describe('7. Tier 4+ Enhancement, 4+4 Evolution Inheritance, and Species Naming'
   });
 });
 
-describe('8. Skills Boundary, Three-Level 12-Wave Playability, Boss Wait, and Star Thresholds', () => {
-  test('skills enforce integer tick durations, egg immunity, meteor OOB rejection, and immediate meteor Boss victory', () => {
+describe('8. Skills Boundary, Three-Level 20-Wave Playability, Boss Wait, and Star Thresholds', () => {
+  test('skills enforce wave-scaled meteor damage, integer tick durations, egg immunity, meteor OOB rejection, and immediate meteor Boss victory', () => {
+    expect(getMeteorDamageForWave(1)).toBe(200);
+    expect(getMeteorDamageForWave(5)).toBe(400);
+    expect(getMeteorDamageForWave(10)).toBe(650);
+    expect(getMeteorDamageForWave(15)).toBe(900);
+    expect(getMeteorDamageForWave(20)).toBe(1150);
+
     const sim = new GameSimulation(3, 7070);
     const beforeInvalid = snapshot(sim);
     for (const bad of [
@@ -1566,7 +1613,7 @@ describe('8. Skills Boundary, Three-Level 12-Wave Playability, Boss Wait, and St
 
     // Immediate victory when meteor finishes Boss
     const runPreBoss = runPlaythrough(1, 202601, {
-      stopAtWave: 12,
+      stopAtWave: 20,
       evolutionStrategy: 'safe',
       useEnhance: true,
       useSkills: true,
@@ -1582,7 +1629,7 @@ describe('8. Skills Boundary, Three-Level 12-Wave Playability, Boss Wait, and St
       if (
         boss &&
         simBoss.state.enemies.length === 1 &&
-        boss.hp <= (SKILL_SPECS.meteor.baseDamage ?? 200) &&
+        boss.hp <= getMeteorDamageForWave(simBoss.state.wave) &&
         simBoss.state.cooldownTicks.meteor === 0 &&
         simBoss.state.crystals >= SKILL_SPECS.meteor.cost
       ) {
@@ -1617,7 +1664,7 @@ describe('8. Skills Boundary, Three-Level 12-Wave Playability, Boss Wait, and St
     expect(finishedWithMeteor).toBe(true);
   });
 
-  test('L1 idle run ALWAYS loses; L1 multi-seed, L2, and L3 (12 waves + Boss) all win via pure dispatch()', () => {
+  test('L1 idle run ALWAYS loses; L1 multi-seed, L2, and L3 (20 waves + Boss) all win via pure dispatch()', () => {
     const idleSim = new GameSimulation(1, 202601);
     for (let t = 0; t < 24000; t += 1) {
       if (idleSim.state.phase === 'won' || idleSim.state.phase === 'lost') break;
@@ -1631,7 +1678,7 @@ describe('8. Skills Boundary, Three-Level 12-Wave Playability, Boss Wait, and St
     for (const seed of [202601, 202602, 202603]) {
       const { sim, events } = runPlaythrough(1, seed, { evolutionStrategy: 'safe' });
       expect(sim.state.phase).toBe('won');
-      expect(sim.state.wave).toBe(12);
+      expect(sim.state.wave).toBe(20);
       expect(sim.state.bossSpawned).toBe(true);
       expect(sim.state.bossDefeated).toBe(true);
       expect(events.filter((e) => e.type === 'bossSpawned')).toHaveLength(1);
@@ -1639,32 +1686,32 @@ describe('8. Skills Boundary, Three-Level 12-Wave Playability, Boss Wait, and St
 
     for (const levelId of [2, 3] as LevelId[]) {
       const cfg = getLevelConfig(levelId);
-      expect(cfg.waves.length).toBe(12);
-      expect(cfg.hasHandPaintedMap).toBe(false);
+      expect(cfg.waves.length).toBe(20);
+      expect(cfg.hasHandPaintedMap).toBe(true);
       const { sim, events } = runPlaythrough(levelId, 202601, {
         evolutionStrategy: 'safe',
-        maxTicks: 48000,
+        maxTicks: 60000,
       });
       expect(sim.state.phase).toBe('won');
-      expect(sim.state.wave).toBe(12);
+      expect(sim.state.wave).toBe(20);
       expect(sim.state.bossSpawned).toBe(true);
       expect(sim.state.bossDefeated).toBe(true);
       expect(events.filter((e) => e.type === 'bossSpawned')).toHaveLength(1);
     }
   });
 
-  test('Boss waits until all W12 normal enemies clear, and star thresholds award 3★, 2★, and 1★', () => {
+  test('Boss waits until all W20 normal enemies clear, and star thresholds award 3★, 2★, and 1★', () => {
     const run3 = runPlaythrough(1, 202601, { evolutionStrategy: 'safe' });
     expect(run3.sim.state.phase).toBe('won');
     expect(run3.sim.state.baseHp).toBe(run3.sim.state.maxBaseHp);
     expect(run3.sim.state.stars).toBe(3);
 
-    const preW12 = runPlaythrough(1, 202601, {
-      stopAtWave: 12,
+    const preW20 = runPlaythrough(1, 202601, {
+      stopAtWave: 20,
       evolutionStrategy: 'safe',
       reserveCrystals: 14,
     });
-    const simWait = preW12.sim;
+    const simWait = preW20.sim;
     let verifiedBossWait = false;
     for (let t = 0; t < 24000 && simWait.state.phase === 'running'; t += 1) {
       if (
@@ -1689,11 +1736,11 @@ describe('8. Skills Boundary, Three-Level 12-Wave Playability, Boss Wait, and St
 
     let got2Stars = false;
     let got1Star = false;
-    for (let delay = 1800; delay <= 12000 && (!got2Stars || !got1Star); delay += 360) {
+    for (let delay = 2400; delay <= 12000 && (!got2Stars || !got1Star); delay += 600) {
       const run = runPlaythrough(1, 202601, {
         evolutionStrategy: 'safe',
         delayDefenseTicks: delay,
-        maxTicks: 48000,
+        maxTicks: 60000,
       });
       if (run.sim.state.phase === 'won') {
         const hp = run.sim.state.baseHp;

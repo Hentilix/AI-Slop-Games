@@ -138,7 +138,9 @@ export function computeAdaptiveScaling(
 
 export function getEggHpForWave(wave: number): number {
   const w = Math.max(1, wave);
-  return Math.round(42 + (w - 1) * 20 + Math.pow(Math.max(0, w - 4), 2) * 5);
+  return Math.round(
+    42 + (w - 1) * 20 + Math.pow(Math.max(0, w - 4), 2) * 5 + Math.pow(Math.max(0, w - 12), 2) * 12,
+  );
 }
 
 export function getPetTierSpec(tier: number, variant: PetVariant = 'normal'): PetTierSpec {
@@ -248,3 +250,7 @@ export const SKILL_SPECS: Record<Skill, SkillSpec> = {
 };
 
 export const PROGRESS_STORAGE_KEY = 'spin-critter-defense:v1';
+
+export function getMeteorDamageForWave(wave: number): number {
+  return (SKILL_SPECS.meteor.baseDamage ?? 200) + Math.max(0, wave - 1) * 50;
+}

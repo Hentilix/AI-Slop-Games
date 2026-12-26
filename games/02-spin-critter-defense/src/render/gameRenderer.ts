@@ -26,6 +26,7 @@ import type {
 import {
   createAssetAtlas,
   getEnemyAssetKey,
+  getMapAssetKey,
   getPetAssetKey,
   type AssetAtlas,
 } from './assetLoader.ts';
@@ -169,9 +170,9 @@ export class GameRenderer {
       lower: this.buildPathSegments(level.routes.lower),
     };
 
-    if (!level.hasHandPaintedMap && this.proceduralMapLevelId !== level.id) {
-      this.proceduralMapCanvas = this.renderProceduralMap(level);
-      this.proceduralMapLevelId = level.id;
+    if (this.proceduralMapLevelId !== level.id) {
+      this.proceduralMapCanvas = null;
+      this.proceduralMapLevelId = null;
     }
   }
 
@@ -572,6 +573,9 @@ export class GameRenderer {
     // Layer 5: Entities, bound thorns, reviving circles & spinning blades
     this.drawEntitiesAndBladesLayer(ctx, state, drag);
 
+    // Layer 5.5: Lightweight deterministic ambient particles (L2 embers / L3 snow)
+    this.drawAmbientParticlesLayer(ctx);
+
     // Layer 6: Active drag ghost & meteor aiming reticle
     this.drawOverlayInteractionLayer(ctx, state, drag, meteorAim);
 
@@ -602,59 +606,93 @@ export class GameRenderer {
     this.bursts = this.bursts.filter((b) => b.age < b.ttl);
   }
 
+  private ensureProceduralMap(level: LevelConfig): HTMLCanvasElement {
+    if (!this.proceduralMapCanvas || this.proceduralMapLevelId !== level.id) {
+      this.proceduralMapCanvas = this.renderProceduralMap(level);
+      this.proceduralMapLevelId = level.id;
+    }
+    return this.proceduralMapCanvas;
+  }
+
   private drawMapLayer(ctx: CanvasRenderingContext2D): void {
     if (!this.level) return;
 
     if (this.level.hasHandPaintedMap) {
-      const mapImg = this.atlas.images.mapLevel1;
+      const mapImg = this.atlas.images[getMapAssetKey(this.level.id)];
       if (mapImg) {
         ctx.drawImage(mapImg, 0, 0, VIEWBOX_WIDTH, MAP_HEIGHT);
-      } else {
-        const grad = ctx.createLinearGradient(0, 0, 0, MAP_HEIGHT);
-        grad.addColorStop(0, '#6e9a54');
-        grad.addColorStop(1, '#588241');
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, VIEWBOX_WIDTH, MAP_HEIGHT);
-        this.drawRoadPreview(ctx, this.level);
-        ctx.fillStyle = 'rgba(43, 29, 17, 0.78)';
-        ctx.beginPath();
-        ctx.roundRect(190, 345, 220, 44, 14);
-        ctx.fill();
-        ctx.fillStyle = '#fef3c7';
-        ctx.font = '700 14px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(
-          `加载手绘战场 (${this.atlas.loadedCount}/${this.atlas.totalCount})…`,
-          300,
-          367,
-        );
+        return;
       }
+      ctx.drawImage(this.ensureProceduralMap(this.level), 0, 0, VIEWBOX_WIDTH, MAP_HEIGHT);
+      ctx.fillStyle = 'rgba(43, 29, 17, 0.78)';
+      ctx.beginPath();
+      ctx.roundRect(190, 345, 220, 44, 14);
+      ctx.fill();
+      ctx.fillStyle = '#fef3c7';
+      ctx.font = '700 14px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(
+        `加载手绘战场 (${this.atlas.loadedCount}/${this.atlas.totalCount})…`,
+        300,
+        367,
+      );
       return;
     }
 
-    if (this.proceduralMapCanvas) {
-      ctx.drawImage(this.proceduralMapCanvas, 0, 0, VIEWBOX_WIDTH, MAP_HEIGHT);
-    }
+    ctx.drawImage(this.ensureProceduralMap(this.level), 0, 0, VIEWBOX_WIDTH, MAP_HEIGHT);
   }
 
-  private drawRoadPreview(ctx: CanvasRenderingContext2D, level: LevelConfig): void {
+  private drawAmbientParticlesLayer(ctx: CanvasRenderingContext2D): void {
+    if (!this.level || this.level.theme === 'woodland') return;
+
     ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    for (const route of [level.routes.lower, level.routes.upper]) {
-      ctx.beginPath();
-      route.forEach((p, idx) => {
-        if (idx === 0) ctx.moveTo(p.x, p.y);
-        else ctx.lineTo(p.x, p.y);
-      });
-      ctx.strokeStyle = '#9c7853';
-      ctx.lineWidth = level.roadWidth + 8;
-      ctx.stroke();
-      ctx.strokeStyle = '#d3b289';
-      ctx.lineWidth = level.roadWidth;
-      ctx.stroke();
+    ctx.beginPath();
+    ctx.rect(0, 0, VIEWBOX_WIDTH, MAP_HEIGHT);
+    ctx.clip();
+
+    const t = this.animTime;
+    if (this.level.theme === 'caramel') {
+      for (let i = 0; i < 20; i += 1) {
+        const speedY = 24 + (i % 5) * 9;
+        const baseX = ((i * 89 + 37) % (VIEWBOX_WIDTH - 24)) + 12;
+        const baseY = (i * 113 + 41) % MAP_HEIGHT;
+        const y = MAP_HEIGHT - (((baseY + t * speedY) % (MAP_HEIGHT + 16)) - 8);
+        const x = baseX + Math.sin(t * (1.3 + (i % 4) * 0.35) + i * 1.7) * (10 + (i % 3) * 5);
+        const r = 1.6 + (i % 5) * 0.4;
+        const pulse = 0.5 + 0.5 * Math.sin(t * 3.8 + i * 2.1);
+        const alpha = 0.25 + pulse * 0.35;
+        ctx.fillStyle =
+          i % 3 === 0
+            ? `rgba(254, 240, 138, ${alpha.toFixed(3)})`
+            : i % 3 === 1
+              ? `rgba(251, 146, 60, ${alpha.toFixed(3)})`
+              : `rgba(249, 115, 22, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (this.level.theme === 'frost') {
+      for (let i = 0; i < 24; i += 1) {
+        const speedY = 26 + (i % 4) * 10;
+        const speedX = 11 + (i % 3) * 5;
+        const baseX = (i * 73 + 19) % VIEWBOX_WIDTH;
+        const baseY = (i * 107 + 29) % MAP_HEIGHT;
+        const x = (baseX + t * speedX + Math.sin(t * 1.4 + i) * 8 + VIEWBOX_WIDTH) % VIEWBOX_WIDTH;
+        const y = (baseY + t * speedY) % MAP_HEIGHT;
+        const r = 1.6 + (i % 5) * 0.4;
+        const pulse = 0.5 + 0.5 * Math.sin(t * 2.6 + i * 1.9);
+        const alpha = 0.28 + pulse * 0.34;
+        ctx.fillStyle =
+          i % 2 === 0
+            ? `rgba(240, 249, 255, ${alpha.toFixed(3)})`
+            : `rgba(224, 242, 254, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
+
     ctx.restore();
   }
 
@@ -1282,7 +1320,7 @@ export class GameRenderer {
   }
 
   private drawEnemy(ctx: CanvasRenderingContext2D, enemy: Enemy, slowActive: boolean): void {
-    const key = getEnemyAssetKey(enemy.kind);
+    const key = getEnemyAssetKey(enemy.kind, this.level?.id ?? 1);
     const img = this.atlas.images[key];
     const flashCanvas = this.atlas.whiteFlashes[key];
     const facing = this.getPathHorizontalDir(enemy.routeId, enemy.distance);
@@ -2178,8 +2216,9 @@ export class GameRenderer {
     ctx.scale(2, 2);
 
     const isFrost = level.theme === 'frost';
-    const bgTop = isFrost ? '#b2cee0' : '#cda96a';
-    const bgBot = isFrost ? '#93b6cc' : '#b28949';
+    const isWoodland = level.theme === 'woodland';
+    const bgTop = isFrost ? '#b2cee0' : isWoodland ? '#70a054' : '#cda96a';
+    const bgBot = isFrost ? '#93b6cc' : isWoodland ? '#5a8642' : '#b28949';
     const grad = ctx.createLinearGradient(0, 0, 0, MAP_HEIGHT);
     grad.addColorStop(0, bgTop);
     grad.addColorStop(1, bgBot);
@@ -2265,10 +2304,10 @@ export class GameRenderer {
 
     // Elevated sunny plateau top
     const platGrad = ctx.createLinearGradient(px, py, px, py + ph);
-    platGrad.addColorStop(0, isFrost ? '#e3f0f8' : '#edd59c');
-    platGrad.addColorStop(1, isFrost ? '#cce0ee' : '#dec07f');
+    platGrad.addColorStop(0, isFrost ? '#e3f0f8' : isWoodland ? '#94c46a' : '#edd59c');
+    platGrad.addColorStop(1, isFrost ? '#cce0ee' : isWoodland ? '#82b45a' : '#dec07f');
     ctx.fillStyle = platGrad;
-    ctx.strokeStyle = isFrost ? '#547188' : '#6e4e2a';
+    ctx.strokeStyle = isFrost ? '#547188' : isWoodland ? '#56763e' : '#6e4e2a';
     ctx.lineWidth = 2.6;
     ctx.beginPath();
     ctx.roundRect(px, py, pw, ph, 12);

@@ -1,7 +1,9 @@
-import type { EnemyKind, PetVariant } from '../sim/types.ts';
+import type { EnemyKind, LevelId, PetVariant } from '../sim/types.ts';
 
 export type AssetKey =
   | 'mapLevel1'
+  | 'mapLevel2'
+  | 'mapLevel3'
   | 'petT1'
   | 'petT2'
   | 'petT3'
@@ -15,10 +17,14 @@ export type AssetKey =
   | 'enemyShaman'
   | 'enemyElite'
   | 'enemyBossL1'
+  | 'enemyBossL2'
+  | 'enemyBossL3'
   | 'petEgg';
 
 const ASSET_MANIFEST: Record<AssetKey, { path: string; needsWhiteFlash: boolean }> = {
   mapLevel1: { path: './assets/maps/level1-woodland.webp', needsWhiteFlash: false },
+  mapLevel2: { path: './assets/maps/level2-caramel.webp', needsWhiteFlash: false },
+  mapLevel3: { path: './assets/maps/level3-frost.webp', needsWhiteFlash: false },
   petT1: { path: './assets/pets/pet-t1.png', needsWhiteFlash: false },
   petT2: { path: './assets/pets/pet-t2.png', needsWhiteFlash: false },
   petT3: { path: './assets/pets/pet-t3.png', needsWhiteFlash: false },
@@ -32,6 +38,8 @@ const ASSET_MANIFEST: Record<AssetKey, { path: string; needsWhiteFlash: boolean 
   enemyShaman: { path: './assets/enemies/enemy-shaman.png', needsWhiteFlash: true },
   enemyElite: { path: './assets/enemies/enemy-elite.png', needsWhiteFlash: true },
   enemyBossL1: { path: './assets/enemies/enemy-boss-l1.png', needsWhiteFlash: true },
+  enemyBossL2: { path: './assets/enemies/enemy-boss-l2.png', needsWhiteFlash: true },
+  enemyBossL3: { path: './assets/enemies/enemy-boss-l3.png', needsWhiteFlash: true },
   petEgg: { path: './assets/items/pet-egg.png', needsWhiteFlash: true },
 };
 
@@ -114,7 +122,13 @@ export function getPetAssetKey(tier: number, variant: PetVariant): AssetKey {
   return 'petT6';
 }
 
-export function getEnemyAssetKey(kind: EnemyKind): AssetKey {
+export function getMapAssetKey(levelId: LevelId): AssetKey {
+  if (levelId === 2) return 'mapLevel2';
+  if (levelId === 3) return 'mapLevel3';
+  return 'mapLevel1';
+}
+
+export function getEnemyAssetKey(kind: EnemyKind, levelId: LevelId = 1): AssetKey {
   switch (kind) {
     case 'grunt':
       return 'enemyGrunt';
@@ -127,6 +141,8 @@ export function getEnemyAssetKey(kind: EnemyKind): AssetKey {
     case 'elite':
       return 'enemyElite';
     case 'boss':
+      if (levelId === 2) return 'enemyBossL2';
+      if (levelId === 3) return 'enemyBossL3';
       return 'enemyBossL1';
   }
 }

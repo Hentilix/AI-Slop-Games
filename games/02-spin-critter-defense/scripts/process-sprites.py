@@ -46,6 +46,8 @@ class AssetSpec:
 
 ASSET_SPECS: tuple[AssetSpec, ...] = (
     AssetSpec("level1-woodland", "maps/level1-woodland.webp", 960, 1200, "map"),
+    AssetSpec("level2-caramel", "maps/level2-caramel.webp", 960, 1200, "map"),
+    AssetSpec("level3-frost", "maps/level3-frost.webp", 960, 1200, "map"),
     AssetSpec("pet-t1", "pets/pet-t1.png", 256, 256, "sprite"),
     AssetSpec("pet-t2", "pets/pet-t2.png", 256, 256, "sprite"),
     AssetSpec("pet-t3", "pets/pet-t3.png", 256, 256, "sprite"),
@@ -59,6 +61,8 @@ ASSET_SPECS: tuple[AssetSpec, ...] = (
     AssetSpec("enemy-shaman", "enemies/enemy-shaman.png", 256, 256, "sprite"),
     AssetSpec("enemy-elite", "enemies/enemy-elite.png", 256, 256, "sprite"),
     AssetSpec("enemy-boss-l1", "enemies/enemy-boss-l1.png", 320, 320, "sprite"),
+    AssetSpec("enemy-boss-l2", "enemies/enemy-boss-l2.png", 320, 320, "sprite"),
+    AssetSpec("enemy-boss-l3", "enemies/enemy-boss-l3.png", 320, 320, "sprite"),
     AssetSpec("pet-egg", "items/pet-egg.png", 192, 192, "sprite"),
 )
 

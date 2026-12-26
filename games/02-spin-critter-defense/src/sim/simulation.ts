@@ -18,6 +18,7 @@ import {
   getEggHpForWave,
   getEnhanceCost,
   getEnhanceSuccessRate,
+  getMeteorDamageForWave,
   getMutationChance,
   getPetEffectiveStats,
   getPetTierSpec,
@@ -1483,7 +1484,7 @@ export class GameSimulation {
     if (skill === 'meteor') {
       const impactPoint = target ?? this.pickDefaultMeteorTarget();
       const radius = spec.radius ?? 125;
-      const damage = spec.baseDamage ?? 200;
+      const damage = getMeteorDamageForWave(this._state.wave);
       let hits = 0;
 
       // Meteor damages ONLY active enemies across all elevations, never eggs or reviving elites

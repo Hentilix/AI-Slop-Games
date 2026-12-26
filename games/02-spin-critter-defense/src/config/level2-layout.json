@@ -1,0 +1,67 @@
+{
+  "width": 600,
+  "height": 750,
+  "roadWidth": 44,
+  "slotRadius": 24,
+  "plateau": {
+    "x": 34,
+    "y": 44,
+    "width": 320,
+    "height": 440,
+    "cliffHeight": 28,
+    "sideSlope": {
+      "side": "east",
+      "width": 22
+    },
+    "entryStairs": {
+      "from": { "x": 416, "y": 92 },
+      "to": { "x": 346, "y": 92 }
+    },
+    "exitStairs": {
+      "from": { "x": 86, "y": 480 },
+      "to": { "x": 86, "y": 556 }
+    }
+  },
+  "routes": {
+    "upper": [
+      { "x": 522, "y": 92, "elevation": 0 },
+      { "x": 416, "y": 92, "elevation": 0 },
+      { "x": 346, "y": 92, "elevation": 1 },
+      { "x": 86, "y": 92, "elevation": 1 },
+      { "x": 86, "y": 242, "elevation": 1 },
+      { "x": 260, "y": 242, "elevation": 1 },
+      { "x": 260, "y": 396, "elevation": 1 },
+      { "x": 86, "y": 396, "elevation": 1 },
+      { "x": 86, "y": 480, "elevation": 0 },
+      { "x": 86, "y": 556, "elevation": 0 },
+      { "x": 128, "y": 556, "elevation": 0 },
+      { "x": 128, "y": 668, "elevation": 0 }
+    ],
+    "lower": [
+      { "x": 522, "y": 92, "elevation": 0 },
+      { "x": 416, "y": 92, "elevation": 0 },
+      { "x": 416, "y": 212, "elevation": 0 },
+      { "x": 518, "y": 212, "elevation": 0 },
+      { "x": 518, "y": 344, "elevation": 0 },
+      { "x": 424, "y": 344, "elevation": 0 },
+      { "x": 424, "y": 468, "elevation": 0 },
+      { "x": 514, "y": 468, "elevation": 0 },
+      { "x": 514, "y": 556, "elevation": 0 },
+      { "x": 128, "y": 556, "elevation": 0 },
+      { "x": 128, "y": 668, "elevation": 0 }
+    ]
+  },
+  "slots": [
+    { "x": 470, "y": 152, "elevation": 0 },
+    { "x": 462, "y": 278, "elevation": 0 },
+    { "x": 488, "y": 406, "elevation": 0 },
+    { "x": 324, "y": 616, "elevation": 0 },
+    { "x": 192, "y": 622, "elevation": 0 },
+    { "x": 248, "y": 167, "elevation": 1 },
+    { "x": 148, "y": 167, "elevation": 1 },
+    { "x": 172, "y": 319, "elevation": 1 },
+    { "x": 318, "y": 319, "elevation": 1 },
+    { "x": 198, "y": 452, "elevation": 1 }
+  ],
+  "initialSlots": [0, 5]
+}
