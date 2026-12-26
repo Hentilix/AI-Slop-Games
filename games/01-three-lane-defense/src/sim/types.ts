@@ -29,6 +29,8 @@ export interface Enemy {
   speed: number;
   hitFlash: number; // seconds remaining
   wobblePhase: number;
+  mobTier?: number; // 0..3 visual & armor tier for normal mobs
+  isHeavy?: boolean; // Heavy armored vanguard mob (2.4-2.7x HP + shield silhouette)
 }
 
 export interface Bullet {

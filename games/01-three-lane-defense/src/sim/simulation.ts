@@ -944,7 +944,17 @@ export class GameSimulation {
           CENTER_LANE_MIN_X + margin,
           Math.min(CENTER_LANE_MAX_X - margin, rankX),
         );
-        this.spawnEnemy('mob', def.mobHp, def.mobSpeed, clampedX);
+        const isHeavy = def.heavyMobRatio > 0 && this.rng.next() < def.heavyMobRatio;
+        const heavyHpMult = isHeavy ? 2.45 + def.mobTier * 0.1 : 1.0;
+        const heavySpeedMult = isHeavy ? 0.91 : 1.0;
+        this.spawnEnemy(
+          'mob',
+          def.mobHp * heavyHpMult,
+          def.mobSpeed * heavySpeedMult,
+          clampedX,
+          def.mobTier,
+          isHeavy,
+        );
         s.waveMobsSpawned += 1;
         spawnedThisTick++;
       }
@@ -973,9 +983,23 @@ export class GameSimulation {
     }
   }
 
-  private spawnEnemy(kind: EnemyKind, hp: number, speed: number, forcedX?: number): void {
+  private spawnEnemy(
+    kind: EnemyKind,
+    hp: number,
+    speed: number,
+    forcedX?: number,
+    mobTier = 0,
+    isHeavy = false,
+  ): void {
     if (this.state.enemies.length >= MAX_ENEMIES) return;
-    const radius = kind === 'boss' ? 1.48 : kind === 'elite' ? 1.08 : 0.32;
+    const radius =
+      kind === 'boss'
+        ? 1.48
+        : kind === 'elite'
+          ? 1.08
+          : isHeavy
+            ? 0.41
+            : 0.32 + mobTier * 0.015;
     const margin = radius + 0.12;
     const x =
       forcedX !== undefined
@@ -985,7 +1009,7 @@ export class GameSimulation {
           : this.rng.range(-0.85, 0.85);
     const z = SPAWN_Z - this.rng.range(0, 1.8);
 
-    const hpScale = this.state.mode === 'gates' ? (kind === 'mob' ? 1.35 : 1.45) : 1.0;
+    const hpScale = this.state.mode === 'gates' ? (kind === 'mob' ? 1.65 : 1.55) : 1.0;
     const scaledHp = Math.round(hp * hpScale * 10) / 10;
 
     this.state.enemies.push({
@@ -999,6 +1023,8 @@ export class GameSimulation {
       speed: kind === 'mob' ? speed * this.rng.range(0.93, 1.07) : speed,
       hitFlash: 0,
       wobblePhase: this.rng.range(0, Math.PI * 2),
+      mobTier: kind === 'mob' ? mobTier : 3,
+      isHeavy: kind === 'mob' ? isHeavy : false,
     });
   }
 
@@ -1615,7 +1641,8 @@ export class GameSimulation {
           x: e.x,
           z: e.z,
           isElite,
-          color: isElite ? 0xfacc15 : 0xef4444,
+          value: e.isHeavy ? 2 : 1,
+          color: isElite ? 0xfacc15 : e.isHeavy ? 0xf97316 : (e.mobTier ?? 0) >= 3 ? 0xc084fc : 0xef4444,
           label: e.kind === 'boss' ? 'BOSS 击破！' : isElite ? '精英击杀！' : undefined,
         });
       }

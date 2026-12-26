@@ -390,6 +390,23 @@ describe('Three-Lane Defense Simulation', () => {
     expect(tileValues.has(2)).toBe(true);
     expect(tileValues.has(3)).toBe(true);
     expect(tileValues.has(4)).toBe(true);
+
+    // Late-game normal mobs scale dramatically in HP & armor tier so they stay threatening (not 1-hit fodder)
+    expect(CAMPAIGN_WAVES[9].mobHp).toBeGreaterThanOrEqual(5000);
+    expect(CAMPAIGN_WAVES[9].mobTier).toBe(3);
+    expect(CAMPAIGN_WAVES[9].heavyMobRatio).toBeGreaterThan(0.2);
+
+    const sim = new GameSimulation(4242);
+    sim.startGame();
+    sim.state.wave = 8;
+    stepSeconds(sim, 3.0);
+    const mobs = sim.state.enemies.filter((e) => e.kind === 'mob');
+    expect(mobs.some((m) => m.isHeavy)).toBe(true);
+    expect(mobs.some((m) => !m.isHeavy)).toBe(true);
+    const heavy = mobs.find((m) => m.isHeavy)!;
+    const regular = mobs.find((m) => !m.isHeavy)!;
+    expect(heavy.maxHp).toBeGreaterThan(regular.maxHp * 2.2);
+    expect(heavy.radius).toBeGreaterThan(regular.radius);
   });
 
   test('deterministic RNG produces identical states across two runs with same seed', () => {

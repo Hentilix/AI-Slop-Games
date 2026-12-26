@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   CENTER_LANE_CENTER_X,
   CENTER_LANE_MAX_X,
@@ -103,6 +104,87 @@ const MAX_ELITES_POOL = 8;
 const BASE_CAM_POS = new THREE.Vector3(WORLD_CENTER_X, 22.8, 29.2);
 const BASE_CAM_LOOK = new THREE.Vector3(WORLD_CENTER_X, 0, -2.2);
 
+function mergeParts(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const normalized = parts.map((raw) => {
+    const g = raw.index ? raw.toNonIndexed() : raw.clone();
+    if (!g.getAttribute('normal')) g.computeVertexNormals();
+    // Strip UVs if inconsistent across primitives so mergeGeometries never fails
+    if (g.getAttribute('uv')) g.deleteAttribute('uv');
+    raw.dispose();
+    return g;
+  });
+  const merged = mergeGeometries(normalized, false);
+  for (const g of normalized) g.dispose();
+  if (!merged) {
+    throw new Error('Failed to merge procedural mob geometry');
+  }
+  return merged;
+}
+
+function createMobGeometries(): {
+  body: THREE.BufferGeometry;
+  head: THREE.BufferGeometry;
+  eyes: THREE.BufferGeometry;
+  armor: THREE.BufferGeometry;
+} {
+  // 1. Stylized chunky low-poly raider torso + stout legs + lunging arms
+  const leftLeg = new THREE.BoxGeometry(0.14, 0.24, 0.16);
+  leftLeg.translate(-0.11, 0.12, 0);
+  const rightLeg = new THREE.BoxGeometry(0.14, 0.24, 0.16);
+  rightLeg.translate(0.11, 0.12, 0);
+  const torso = new THREE.BoxGeometry(0.46, 0.4, 0.3);
+  torso.rotateX(0.12);
+  torso.translate(0, 0.42, 0);
+  const shoulders = new THREE.BoxGeometry(0.56, 0.12, 0.26);
+  shoulders.translate(0, 0.58, -0.02);
+  const leftArm = new THREE.BoxGeometry(0.13, 0.3, 0.15);
+  leftArm.rotateX(-0.55);
+  leftArm.translate(-0.31, 0.42, 0.12);
+  const rightArm = new THREE.BoxGeometry(0.13, 0.3, 0.15);
+  rightArm.rotateX(-0.55);
+  rightArm.translate(0.31, 0.42, 0.12);
+  const body = mergeParts([leftLeg, rightLeg, torso, shoulders, leftArm, rightArm]);
+
+  // 2. Angular monster head + angry brow ridge + jaw + twin horns
+  const cranium = new THREE.BoxGeometry(0.32, 0.27, 0.3);
+  cranium.translate(0, 0.77, 0.05);
+  const brow = new THREE.BoxGeometry(0.36, 0.07, 0.11);
+  brow.translate(0, 0.85, 0.19);
+  const jaw = new THREE.BoxGeometry(0.24, 0.09, 0.2);
+  jaw.translate(0, 0.64, 0.1);
+  const leftHorn = new THREE.ConeGeometry(0.055, 0.19, 4);
+  leftHorn.rotateZ(0.38);
+  leftHorn.translate(-0.14, 0.96, 0.02);
+  const rightHorn = new THREE.ConeGeometry(0.055, 0.19, 4);
+  rightHorn.rotateZ(-0.38);
+  rightHorn.translate(0.14, 0.96, 0.02);
+  const head = mergeParts([cranium, brow, jaw, leftHorn, rightHorn]);
+
+  // 3. Twin fierce slanted glowing eyes
+  const leftEye = new THREE.BoxGeometry(0.085, 0.05, 0.06);
+  leftEye.rotateZ(-0.22);
+  leftEye.translate(-0.08, 0.78, 0.2);
+  const rightEye = new THREE.BoxGeometry(0.085, 0.05, 0.06);
+  rightEye.rotateZ(0.22);
+  rightEye.translate(0.08, 0.78, 0.2);
+  const eyes = mergeParts([leftEye, rightEye]);
+
+  // 4. Tiered armor plate + spiked pauldrons + front vanguard shield
+  const chestPlate = new THREE.BoxGeometry(0.5, 0.24, 0.34);
+  chestPlate.translate(0, 0.45, 0.03);
+  const leftSpike = new THREE.ConeGeometry(0.07, 0.23, 4);
+  leftSpike.rotateZ(0.45);
+  leftSpike.translate(-0.31, 0.72, -0.02);
+  const rightSpike = new THREE.ConeGeometry(0.07, 0.23, 4);
+  rightSpike.rotateZ(-0.45);
+  rightSpike.translate(0.31, 0.72, -0.02);
+  const shield = new THREE.BoxGeometry(0.46, 0.42, 0.08);
+  shield.translate(0, 0.44, 0.27);
+  const armor = mergeParts([chestPlate, leftSpike, rightSpike, shield]);
+
+  return { body, head, eyes, armor };
+}
+
 export class GameRenderer {
   public readonly renderer: THREE.WebGLRenderer;
   public readonly scene: THREE.Scene;
@@ -115,7 +197,10 @@ export class GameRenderer {
   private squadBodyInst: THREE.InstancedMesh;
   private squadBarrelInst: THREE.InstancedMesh;
   private muzzleInst: THREE.InstancedMesh;
-  private mobInst: THREE.InstancedMesh;
+  private mobBodyInst: THREE.InstancedMesh;
+  private mobHeadInst: THREE.InstancedMesh;
+  private mobEyesInst: THREE.InstancedMesh;
+  private mobArmorInst: THREE.InstancedMesh;
   private bulletInst: THREE.InstancedMesh;
   private particleInst: THREE.InstancedMesh;
 
@@ -218,19 +303,50 @@ export class GameRenderer {
     this.muzzleInst.count = 0;
     this.scene.add(this.muzzleInst);
 
-    // 2. Normal Mobs InstancedMesh (disable shadow casting on 400+ mobs for smooth mobile 60 FPS)
-    const mobGeo = new THREE.CapsuleGeometry(0.27, 0.36, 4, 8);
-    const mobMat = new THREE.MeshStandardMaterial({
+    // 2. Stylized Multi-Part Low-Poly Mobs (4 InstancedMeshes for all 900 mobs = 4 draw calls!)
+    const mobGeos = createMobGeometries();
+    const mobBodyMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.45,
-      metalness: 0.05,
+      roughness: 0.42,
+      metalness: 0.08,
     });
-    this.mobInst = new THREE.InstancedMesh(mobGeo, mobMat, MAX_ENEMIES);
-    this.mobInst.castShadow = false;
-    this.mobInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.mobInst.setColorAt(0, new THREE.Color(0xef4444));
-    this.mobInst.count = 0;
-    this.scene.add(this.mobInst);
+    this.mobBodyInst = new THREE.InstancedMesh(mobGeos.body, mobBodyMat, MAX_ENEMIES);
+    this.mobBodyInst.castShadow = false;
+    this.mobBodyInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mobBodyInst.setColorAt(0, new THREE.Color(0xef4444));
+    this.mobBodyInst.count = 0;
+    this.scene.add(this.mobBodyInst);
+
+    const mobHeadMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.38,
+      metalness: 0.12,
+    });
+    this.mobHeadInst = new THREE.InstancedMesh(mobGeos.head, mobHeadMat, MAX_ENEMIES);
+    this.mobHeadInst.castShadow = false;
+    this.mobHeadInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mobHeadInst.setColorAt(0, new THREE.Color(0x991b1b));
+    this.mobHeadInst.count = 0;
+    this.scene.add(this.mobHeadInst);
+
+    const mobEyesMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.mobEyesInst = new THREE.InstancedMesh(mobGeos.eyes, mobEyesMat, MAX_ENEMIES);
+    this.mobEyesInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mobEyesInst.setColorAt(0, new THREE.Color(0xfde047));
+    this.mobEyesInst.count = 0;
+    this.scene.add(this.mobEyesInst);
+
+    const mobArmorMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.3,
+      metalness: 0.55,
+    });
+    this.mobArmorInst = new THREE.InstancedMesh(mobGeos.armor, mobArmorMat, MAX_ENEMIES);
+    this.mobArmorInst.castShadow = false;
+    this.mobArmorInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mobArmorInst.setColorAt(0, new THREE.Color(0x475569));
+    this.mobArmorInst.count = 0;
+    this.scene.add(this.mobArmorInst);
 
     // 3. Bullets InstancedMesh
     const bulletGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -379,7 +495,8 @@ export class GameRenderer {
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       if (ev.type === 'enemy_kill') {
-        this.spawnBurst(ev.x, 0.6, ev.z, ev.isElite ? 22 : 5, ev.color ?? 0xef4444, ev.isElite ? 9 : 5.5);
+        const burstCount = ev.isElite ? 22 : (ev.value ?? 1) >= 2 ? 9 : 5;
+        this.spawnBurst(ev.x, 0.6, ev.z, burstCount, ev.color ?? 0xef4444, ev.isElite ? 9 : 5.8);
         if (ev.isElite) {
           this.spawnRing(ev.x, ev.z, 3.8, 0xfacc15, 0.45);
           this.shakeIntensity = Math.max(this.shakeIntensity, 0.55);
@@ -868,6 +985,7 @@ export class GameRenderer {
 
   private syncEnemies(state: SimState): void {
     let mobCount = 0;
+    let armorCount = 0;
     const elites: Enemy[] = [];
 
     for (let i = 0; i < state.enemies.length; i++) {
@@ -878,30 +996,113 @@ export class GameRenderer {
       }
 
       if (mobCount >= MAX_ENEMIES) continue;
-      const bob = Math.abs(Math.sin(e.wobblePhase)) * 0.12;
-      const tilt = Math.sin(e.wobblePhase) * 0.14;
-      const hitSquash = e.hitFlash > 0 ? 1.18 : 1.0;
+      const tier = e.mobTier ?? 0;
+      const isHeavy = Boolean(e.isHeavy);
+      const bob = Math.abs(Math.sin(e.wobblePhase)) * (isHeavy ? 0.08 : 0.12);
+      const tilt = Math.sin(e.wobblePhase) * (isHeavy ? 0.09 : 0.14);
+      const hitSquash = e.hitFlash > 0 ? 1.16 : 1.0;
+      const baseScale = (1.0 + tier * 0.065) * (isHeavy ? 1.24 : 1.0);
+      const sx = baseScale * hitSquash * (isHeavy ? 1.06 : 1.0);
+      const sy = baseScale / hitSquash;
+      const sz = baseScale * hitSquash;
 
-      this.dummy.position.set(e.x, 0.44 + bob, e.z);
+      this.dummy.position.set(e.x, bob, e.z);
       this.dummy.rotation.set(0, 0, tilt);
-      this.dummy.scale.set(hitSquash, 1 / hitSquash, hitSquash);
+      this.dummy.scale.set(sx, sy, sz);
       this.dummy.updateMatrix();
-      this.mobInst.setMatrixAt(mobCount, this.dummy.matrix);
+
+      this.mobBodyInst.setMatrixAt(mobCount, this.dummy.matrix);
+      this.mobHeadInst.setMatrixAt(mobCount, this.dummy.matrix);
+      this.mobEyesInst.setMatrixAt(mobCount, this.dummy.matrix);
+
+      // Damaged visual feedback: wounded multi-HP mobs heat up toward bright fiery red-orange
+      const hpRatio = e.hp / Math.max(1, e.maxHp);
+      const woundHeat = hpRatio < 0.85 ? (0.85 - hpRatio) * 0.45 : 0;
 
       if (e.hitFlash > 0) {
         this.tmpColor.setHex(0xffffff);
+        this.mobBodyInst.setColorAt(mobCount, this.tmpColor);
+        this.mobHeadInst.setColorAt(mobCount, this.tmpColor);
+        this.mobEyesInst.setColorAt(mobCount, this.tmpColor);
       } else {
-        // Subtle shade variation so dense crowds read clearly
-        const shade = (e.id % 3) * 0.05;
-        this.tmpColor.setRGB(0.92 - shade, 0.14 + shade * 0.4, 0.16);
+        const shade = (e.id % 3) * 0.04;
+        // Body color evolves by wave tier (Crimson -> Deep Ruby -> Dark Violet-Red -> Obsidian)
+        if (tier === 0) {
+          this.tmpColor.setRGB(Math.min(1, 0.9 - shade + woundHeat), 0.15 + woundHeat * 0.4, 0.16);
+        } else if (tier === 1) {
+          this.tmpColor.setRGB(Math.min(1, 0.78 - shade + woundHeat), 0.1 + woundHeat * 0.35, 0.22);
+        } else if (tier === 2) {
+          this.tmpColor.setRGB(Math.min(1, 0.56 - shade + woundHeat), 0.11 + woundHeat * 0.3, 0.42);
+        } else {
+          this.tmpColor.setRGB(Math.min(1, 0.34 + woundHeat * 0.9), 0.09 + woundHeat * 0.28, 0.28);
+        }
+        this.mobBodyInst.setColorAt(mobCount, this.tmpColor);
+
+        // Darker contrasted helmet/head
+        if (isHeavy) {
+          this.tmpColor.setHex(tier >= 3 ? 0x1e1b4b : 0x334155);
+        } else if (tier >= 3) {
+          this.tmpColor.setHex(0x1f1635);
+        } else if (tier === 2) {
+          this.tmpColor.setHex(0x4c1d95);
+        } else {
+          this.tmpColor.setHex(0x7f1d1d);
+        }
+        this.mobHeadInst.setColorAt(mobCount, this.tmpColor);
+
+        // Fierce glowing eyes
+        const eyeHex = isHeavy
+          ? 0xfef08a
+          : tier >= 3
+            ? 0xf97316
+            : tier === 2
+              ? 0x38bdf8
+              : 0xfde047;
+        this.tmpColor.setHex(eyeHex);
+        this.mobEyesInst.setColorAt(mobCount, this.tmpColor);
       }
-      this.mobInst.setColorAt(mobCount, this.tmpColor);
+
+      // Render spiked armor + vanguard shield for Tier >= 1 or Heavy Vanguard mobs
+      if (tier >= 1 || isHeavy) {
+        if (isHeavy) {
+          // Slightly larger prominent heavy armor/shield silhouette
+          this.dummy.scale.set(sx * 1.12, sy * 1.06, sz * 1.14);
+          this.dummy.updateMatrix();
+        }
+        this.mobArmorInst.setMatrixAt(armorCount, this.dummy.matrix);
+        if (e.hitFlash > 0) {
+          this.tmpColor.setHex(0xffffff);
+        } else if (isHeavy) {
+          this.tmpColor.setHex(tier >= 3 ? 0xf59e0b : 0xd97706);
+        } else if (tier === 1) {
+          this.tmpColor.setHex(0x475569);
+        } else if (tier === 2) {
+          this.tmpColor.setHex(0x64748b);
+        } else {
+          this.tmpColor.setHex(0x312e81);
+        }
+        this.mobArmorInst.setColorAt(armorCount, this.tmpColor);
+        armorCount++;
+      }
+
       mobCount++;
     }
 
-    this.mobInst.count = mobCount;
-    this.mobInst.instanceMatrix.needsUpdate = true;
-    if (this.mobInst.instanceColor) this.mobInst.instanceColor.needsUpdate = true;
+    this.mobBodyInst.count = mobCount;
+    this.mobBodyInst.instanceMatrix.needsUpdate = true;
+    if (this.mobBodyInst.instanceColor) this.mobBodyInst.instanceColor.needsUpdate = true;
+
+    this.mobHeadInst.count = mobCount;
+    this.mobHeadInst.instanceMatrix.needsUpdate = true;
+    if (this.mobHeadInst.instanceColor) this.mobHeadInst.instanceColor.needsUpdate = true;
+
+    this.mobEyesInst.count = mobCount;
+    this.mobEyesInst.instanceMatrix.needsUpdate = true;
+    if (this.mobEyesInst.instanceColor) this.mobEyesInst.instanceColor.needsUpdate = true;
+
+    this.mobArmorInst.count = armorCount;
+    this.mobArmorInst.instanceMatrix.needsUpdate = true;
+    if (this.mobArmorInst.instanceColor) this.mobArmorInst.instanceColor.needsUpdate = true;
 
     // Sync Elites & Boss
     for (let i = 0; i < this.elitePool.length; i++) {
