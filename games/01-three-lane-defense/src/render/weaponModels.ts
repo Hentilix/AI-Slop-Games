@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { WeaponVisualKind } from '../config/weapons';
+import type { CratePreviewKind, WeaponVisualKind } from '../config/weapons';
 
 const goldMat = new THREE.MeshStandardMaterial({
   color: 0xfacc15,
@@ -397,4 +397,121 @@ export function buildWeaponPreviewModel(kind: WeaponVisualKind, overdriveLevel =
 
   g.scale.setScalar(0.95);
   return g;
+}
+
+const squadBlueMat = new THREE.MeshStandardMaterial({
+  color: 0x38bdf8,
+  emissive: 0x0284c7,
+  emissiveIntensity: 0.45,
+  roughness: 0.25,
+});
+
+const healCrossMat = new THREE.MeshStandardMaterial({
+  color: 0x22c55e,
+  emissive: 0x16a34a,
+  emissiveIntensity: 0.85,
+  roughness: 0.2,
+});
+
+const whiteGlossMat = new THREE.MeshStandardMaterial({
+  color: 0xf8fafc,
+  roughness: 0.2,
+  metalness: 0.15,
+});
+
+/** Builds rotating 3D preview models for right-lane two-choice crates (weapons, stats, or heal). */
+export function buildCratePreviewModel(
+  kind: CratePreviewKind,
+  overdriveLevel = 0,
+  variant?: 'blast' | 'pierce',
+): THREE.Group {
+  if (kind === 'stat_damage') {
+    const g = new THREE.Group();
+    // Crossed radiant golden blades + molten power core
+    const bladeGeo = new THREE.BoxGeometry(0.18, 1.35, 0.08);
+    const bladeA = new THREE.Mesh(bladeGeo, goldMat);
+    bladeA.rotation.z = 0.48;
+    const bladeB = new THREE.Mesh(bladeGeo, goldMat);
+    bladeB.rotation.z = -0.48;
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.34, 0), accentRedMat);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.58, 0.05, 8, 20), goldMat);
+    g.add(bladeA, bladeB, core, ring);
+    g.scale.setScalar(0.88);
+    return g;
+  }
+
+  if (kind === 'stat_firerate') {
+    const g = new THREE.Group();
+    // Rapid-fire twin energy turbines + glowing speed chevrons
+    const ringA = new THREE.Mesh(new THREE.TorusGeometry(0.56, 0.065, 8, 20), accentCyanMat);
+    const ringB = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.055, 8, 16), goldMat);
+    ringB.rotation.x = Math.PI / 2;
+    const bolt1 = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.72, 6), accentNovaMat);
+    bolt1.position.set(0, 0.22, 0);
+    const bolt2 = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.72, 6), accentNovaMat);
+    bolt2.rotation.z = Math.PI;
+    bolt2.position.set(0, -0.22, 0);
+    g.add(ringA, ringB, bolt1, bolt2);
+    g.scale.setScalar(0.88);
+    return g;
+  }
+
+  if (kind === 'stat_pierce') {
+    const g = new THREE.Group();
+    // Piercing cyan rail-lance arrow threading through two focus rings
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.5, 8), steelMat);
+    shaft.rotation.x = Math.PI / 2;
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.62, 6), accentCyanMat);
+    tip.rotation.x = -Math.PI / 2;
+    tip.position.set(0, 0, -0.92);
+    const ring1 = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.05, 8, 18), accentCyanMat);
+    ring1.position.set(0, 0, -0.35);
+    const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.05, 8, 18), accentMagentaMat);
+    ring2.position.set(0, 0, 0.25);
+    g.add(shaft, tip, ring1, ring2);
+    g.scale.setScalar(0.92);
+    return g;
+  }
+
+  if (kind === 'stat_squad') {
+    const g = new THREE.Group();
+    // Mini 3-soldier reinforcement formation on glowing pedestal disc
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.72, 0.14, 16), accentCyanMat);
+    base.position.y = -0.35;
+    g.add(base);
+    const unitPositions: Array<[number, number, boolean]> = [
+      [0, -0.18, true],
+      [-0.36, 0.16, false],
+      [0.36, 0.16, false],
+    ];
+    for (const [ux, uz, isCmd] of unitPositions) {
+      const mat = isCmd ? goldMat : squadBlueMat;
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.42, 0.32), mat);
+      body.position.set(ux, -0.05, uz);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 10), mat);
+      head.position.set(ux, 0.26, uz);
+      g.add(body, head);
+    }
+    g.scale.setScalar(0.95);
+    return g;
+  }
+
+  if (kind === 'heal_wall') {
+    const g = new THREE.Group();
+    // Glowing 3D emerald medical cross framed inside a shield ring
+    const shield = new THREE.Mesh(new THREE.TorusGeometry(0.64, 0.075, 10, 24), whiteGlossMat);
+    const vBar = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.88, 0.22), healCrossMat);
+    const hBar = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.26, 0.22), healCrossMat);
+    g.add(shield, vBar, hBar);
+    g.scale.setScalar(0.9);
+    return g;
+  }
+
+  const effectiveOd =
+    kind === 'overdrive'
+      ? Math.max(1, overdriveLevel + (variant === 'pierce' ? 1 : 0))
+      : overdriveLevel;
+  const weaponGroup = buildWeaponPreviewModel(kind, effectiveOd);
+  weaponGroup.scale.setScalar(0.76);
+  return weaponGroup;
 }

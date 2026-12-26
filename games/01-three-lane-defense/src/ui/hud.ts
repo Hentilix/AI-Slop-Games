@@ -135,13 +135,21 @@ export class GameHud {
     const weapon = WEAPONS[state.weaponTier];
     if (state.overdriveLevel > 0) {
       const meta = getOverdriveMeta(state.overdriveLevel);
-      this.weaponTierEl.textContent = `T${weapon.tier + state.overdriveLevel}`;
+      this.weaponTierEl.textContent = `R${state.weaponRank}+${state.overdriveLevel}`;
       this.weaponNameEl.textContent = meta.name;
-      this.overdriveEl.textContent = `伤害 x${state.damageMultiplier.toFixed(1)}`;
+    } else {
+      this.weaponTierEl.textContent = weapon.rank > 0 ? `R${weapon.rank}` : 'R0';
+      this.weaponNameEl.textContent = weapon.name;
+    }
+
+    const buffs: string[] = [];
+    if (state.damageMultiplier > 1.01) buffs.push(`伤x${state.damageMultiplier.toFixed(1)}`);
+    if (state.fireRateMultiplier > 1.01) buffs.push(`速x${state.fireRateMultiplier.toFixed(1)}`);
+    if (state.bonusPierce > 0) buffs.push(`穿+${state.bonusPierce}`);
+    if (buffs.length > 0) {
+      this.overdriveEl.textContent = buffs.join(' · ');
       this.overdriveEl.classList.remove('hidden');
     } else {
-      this.weaponTierEl.textContent = `T${weapon.tier}`;
-      this.weaponNameEl.textContent = weapon.name;
       this.overdriveEl.classList.add('hidden');
     }
 
@@ -174,7 +182,7 @@ export class GameHud {
       this.overlayTitleEl.textContent = '三栏守关';
       this.overlayDescEl.innerHTML =
         '把推特假广告做成真游戏。<br />' +
-        '<strong>左栏</strong>滑过去接 <code>+1</code> 堆人海，<strong>中栏</strong>守住怪潮与精英，<strong>右栏</strong>把武器箱打到 <code>0 HP</code> 瞬间质变！';
+        '<strong>左栏</strong>连吃 <code>+1</code> 堆人海，<strong>中栏</strong>迎击怪潮与精英，<strong>右栏二选一</strong>（武器 / 数值强化 / 防线维修）打爆哪个拿哪个！';
       this.overlayStatsEl.classList.add('hidden');
       this.primaryBtn.textContent = '开始守关';
       this.secondaryBtn.classList.add('hidden');

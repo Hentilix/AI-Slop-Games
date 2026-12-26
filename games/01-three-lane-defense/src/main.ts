@@ -99,6 +99,10 @@ function dispatchEvents(events: SimEvent[]): void {
         sound.playCrateBreak();
         if (ev.label) hud.showUpgradeToast(`⚡ ${ev.label}`);
         break;
+      case 'heal':
+        sound.playHeal();
+        if (ev.label) hud.showUpgradeToast(`💚 ${ev.label}`);
+        break;
       case 'blocker_break':
         sound.playCrateBreak();
         if (ev.label) hud.showUpgradeToast(`🔓 ${ev.label}`);

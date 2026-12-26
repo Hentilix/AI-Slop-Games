@@ -14,11 +14,15 @@ import {
   MAX_REINFORCEMENT_TILES,
   MAX_VISUAL_SQUAD_UNITS,
   REINFORCEMENT_TILE_DEPTH,
+  RIGHT_CRATE_SLOT_X,
   RIGHT_LANE_CENTER_X,
   RIGHT_LANE_MAX_X,
   RIGHT_LANE_MIN_X,
+  WORLD_CENTER_X,
+  WORLD_MAX_X,
+  WORLD_MIN_X,
 } from '../config/constants';
-import { getOverdriveMeta, WEAPONS, type WeaponVisualKind } from '../config/weapons';
+import { getOverdriveMeta, WEAPONS, type CratePreviewKind } from '../config/weapons';
 import type { Enemy, SimEvent, SimState } from '../sim/types';
 import {
   createConveyorTexture,
@@ -32,7 +36,7 @@ import {
   getReinforcementTileTexture,
   type DynamicLabelCanvas,
 } from './textures';
-import { buildWeaponPreviewModel } from './weaponModels';
+import { buildCratePreviewModel } from './weaponModels';
 
 interface Particle {
   active: boolean;
@@ -68,12 +72,23 @@ interface EliteVisual {
   lastIsBoss: boolean;
 }
 
+interface CrateVisual {
+  group: THREE.Group;
+  sideMat: THREE.MeshStandardMaterial;
+  faceCanvas: DynamicLabelCanvas;
+  previewSlot: THREE.Group;
+  focusRing: THREE.Mesh;
+  focusRingMat: THREE.MeshBasicMaterial;
+  lastPreviewKey: string;
+  lastFaceKey: string;
+}
+
 const MAX_PARTICLES = 240;
 const MAX_RINGS = 12;
 const MAX_ELITES_POOL = 8;
 
-const BASE_CAM_POS = new THREE.Vector3(0, 21.5, 27.5);
-const BASE_CAM_LOOK = new THREE.Vector3(0, 0, -2.5);
+const BASE_CAM_POS = new THREE.Vector3(WORLD_CENTER_X, 22.8, 29.2);
+const BASE_CAM_LOOK = new THREE.Vector3(WORLD_CENTER_X, 0, -2.2);
 
 export class GameRenderer {
   public readonly renderer: THREE.WebGLRenderer;
@@ -96,15 +111,8 @@ export class GameRenderer {
   private blockerFaceCanvas: DynamicLabelCanvas;
   private blockerLastHp = -1;
 
-  // Right lane crate + rotating 3D weapon
-  private crateGroup: THREE.Group;
-  private crateFaceCanvas: DynamicLabelCanvas;
-  private crateWeaponSlot: THREE.Group;
-  private crateWeaponKind: WeaponVisualKind | null = null;
-  private crateLastHp = -1;
-  private crateLastTier = -1;
-  private crateLastOverdrive = false;
-  private crateLastOverdriveLevel = -1;
+  // Right lane two-choice crates + rotating 3D previews
+  private crateVisuals: [CrateVisual, CrateVisual];
 
   // Elites pool (small count, each with billboard HP bar)
   private elitePool: EliteVisual[] = [];
@@ -247,7 +255,7 @@ export class GameRenderer {
     }
 
     // 6. Left lane tile pool
-    const tileGeo = new THREE.BoxGeometry(2.85, 0.38, REINFORCEMENT_TILE_DEPTH);
+    const tileGeo = new THREE.BoxGeometry(2.72, 0.38, REINFORCEMENT_TILE_DEPTH);
     const tileSideMat = new THREE.MeshStandardMaterial({ color: 0x0369a1, roughness: 0.35 });
     for (let i = 0; i < MAX_REINFORCEMENT_TILES; i++) {
       const faceMat = new THREE.MeshStandardMaterial({
@@ -269,11 +277,10 @@ export class GameRenderer {
     this.blockerGroup.visible = false;
     this.scene.add(this.blockerGroup);
 
-    // 8. Right lane weapon crate
-    this.crateFaceCanvas = createDynamicLabelCanvas(256, 256);
-    this.crateWeaponSlot = new THREE.Group();
-    this.crateGroup = this.buildWeaponCrate();
-    this.scene.add(this.crateGroup);
+    // 8. Right lane two-choice weapon/stat/heal crates
+    this.crateVisuals = [this.buildChoiceCrateVisual(0), this.buildChoiceCrateVisual(1)];
+    this.scene.add(this.crateVisuals[0].group, this.crateVisuals[1].group);
+    this.scene.add(this.crateVisuals[0].focusRing, this.crateVisuals[1].focusRing);
 
     // 9. Elites pool
     for (let i = 0; i < MAX_ELITES_POOL; i++) {
@@ -295,10 +302,10 @@ export class GameRenderer {
 
     const aspect = w / h;
     this.camera.aspect = aspect;
-    // Adapt vertical FOV so full 3-lane width [-6.4, +6.4] stays cleanly visible on tall mobile screens
+    // Adapt vertical FOV so full 3-lane width (with dual right-lane choice slots) stays visible on tall mobile screens
     const requiredTanV = Math.max(
       Math.tan(THREE.MathUtils.degToRad(22.5)),
-      0.268 / Math.max(aspect, 0.42),
+      0.288 / Math.max(aspect, 0.42),
     );
     this.camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(requiredTanV));
     this.camera.updateProjectionMatrix();
@@ -343,11 +350,18 @@ export class GameRenderer {
         this.spawnRing(ev.x, ev.z, ev.radius ?? 2.0, 0xf97316, 0.28);
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.16);
       } else if (ev.type === 'crate_hit') {
-        this.spawnBurst(ev.x, 0.9, ev.z, 2, 0xfbbf24, 4.5);
+        this.spawnBurst(ev.x, 0.9, ev.z, 2, ev.color ?? 0xfbbf24, 4.5);
       } else if (ev.type === 'crate_break') {
         this.spawnBurst(ev.x, 1.0, ev.z, 28, ev.color ?? 0xfacc15, 10);
-        this.spawnRing(ev.x, ev.z, 4.2, 0xfacc15, 0.5);
-        this.shakeIntensity = Math.max(this.shakeIntensity, 0.5);
+        this.spawnRing(ev.x, ev.z, 4.2, ev.color ?? 0xfacc15, 0.5);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.48);
+      } else if (ev.type === 'crate_dismiss') {
+        this.spawnBurst(ev.x, 0.8, ev.z, 10, 0x94a3b8, 5.5);
+      } else if (ev.type === 'heal') {
+        this.spawnBurst(ev.x, 1.0, ev.z, 24, 0x22c55e, 9.5);
+        this.spawnRing(ev.x, ev.z, 4.6, 0x4ade80, 0.55);
+        this.spawnRing(CENTER_LANE_CENTER_X, DEFENSE_LINE_Z, 5.2, 0x22c55e, 0.45);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.3);
       } else if (ev.type === 'blocker_hit') {
         this.spawnBurst(ev.x, 0.7, ev.z, 2, 0x38bdf8, 4.0);
       } else if (ev.type === 'blocker_break') {
@@ -490,11 +504,12 @@ export class GameRenderer {
     this.scene.add(rightPlane);
 
     // Player concrete staging deck behind the defense line
-    const deckGeo = new THREE.PlaneGeometry(12.2, 10.5);
+    const totalW = WORLD_MAX_X - WORLD_MIN_X + 0.2;
+    const deckGeo = new THREE.PlaneGeometry(totalW, 10.5);
     deckGeo.rotateX(-Math.PI / 2);
     const deckMat = new THREE.MeshStandardMaterial({ color: 0xc2b299, roughness: 0.85 });
     const deck = new THREE.Mesh(deckGeo, deckMat);
-    deck.position.set(0, 0.015, DEFENSE_LINE_Z + 5.2);
+    deck.position.set(WORLD_CENTER_X, 0.015, DEFENSE_LINE_Z + 5.2);
     deck.receiveShadow = true;
     this.scene.add(deck);
 
@@ -526,28 +541,30 @@ export class GameRenderer {
     }
 
     // Yellow-black hazard stripe defense line across all 3 lanes
-    const hazardGeo = new THREE.BoxGeometry(12.2, 0.08, 0.82);
+    const hazardGeo = new THREE.BoxGeometry(totalW, 0.08, 0.82);
     const hazardMat = new THREE.MeshStandardMaterial({
       map: createHazardStripeTexture(),
       roughness: 0.45,
       emissive: new THREE.Color(0x000000),
     });
     const hazard = new THREE.Mesh(hazardGeo, hazardMat);
-    hazard.position.set(0, 0.04, DEFENSE_LINE_Z);
+    hazard.position.set(WORLD_CENTER_X, 0.04, DEFENSE_LINE_Z);
     hazard.receiveShadow = true;
     this.scene.add(hazard);
 
-    // Right-lane pedestal under the weapon crate
-    const padGeo = new THREE.BoxGeometry(3.15, 0.12, 2.95);
+    // Two side-by-side pedestals under the right-lane choice crates
+    const padGeo = new THREE.BoxGeometry(2.2, 0.12, 2.45);
     const padMat = new THREE.MeshStandardMaterial({
       color: 0x4c1d95,
       emissive: 0x2e1065,
       roughness: 0.35,
     });
-    const pad = new THREE.Mesh(padGeo, padMat);
-    pad.position.set(RIGHT_LANE_CENTER_X, 0.06, CRATE_Z);
-    pad.receiveShadow = true;
-    this.scene.add(pad);
+    for (const sx of RIGHT_CRATE_SLOT_X) {
+      const pad = new THREE.Mesh(padGeo, padMat);
+      pad.position.set(sx, 0.06, CRATE_Z);
+      pad.receiveShadow = true;
+      this.scene.add(pad);
+    }
 
     return { conveyorTex, hazardMat };
   }
@@ -559,7 +576,7 @@ export class GameRenderer {
       map: this.blockerFaceCanvas.texture,
       roughness: 0.25,
     });
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(3.1, 1.35, 1.15), [
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(2.96, 1.35, 1.15), [
       sideMat,
       sideMat,
       faceMat,
@@ -575,18 +592,19 @@ export class GameRenderer {
     return g;
   }
 
-  private buildWeaponCrate(): THREE.Group {
+  private buildChoiceCrateVisual(slotIndex: 0 | 1): CrateVisual {
     const g = new THREE.Group();
+    const faceCanvas = createDynamicLabelCanvas(256, 256);
     const sideMat = new THREE.MeshStandardMaterial({
       color: 0x1e1b4b,
       roughness: 0.35,
       metalness: 0.3,
     });
     const faceMat = new THREE.MeshStandardMaterial({
-      map: this.crateFaceCanvas.texture,
+      map: faceCanvas.texture,
       roughness: 0.25,
     });
-    const box = new THREE.Mesh(new THREE.BoxGeometry(2.85, 2.25, 2.65), [
+    const box = new THREE.Mesh(new THREE.BoxGeometry(2.02, 1.92, 2.15), [
       sideMat,
       sideMat,
       faceMat,
@@ -594,15 +612,40 @@ export class GameRenderer {
       faceMat,
       sideMat,
     ]);
-    box.position.y = 1.15;
+    box.position.y = 0.98;
     box.castShadow = true;
     box.receiveShadow = true;
     g.add(box);
 
-    this.crateWeaponSlot.position.set(0, 3.05, 0);
-    g.add(this.crateWeaponSlot);
-    g.position.set(RIGHT_LANE_CENTER_X, 0, CRATE_Z);
-    return g;
+    const previewSlot = new THREE.Group();
+    previewSlot.position.set(0, 2.72, 0);
+    g.add(previewSlot);
+    g.position.set(RIGHT_CRATE_SLOT_X[slotIndex], 0, CRATE_Z);
+
+    // Glowing floor target-lock ring so player always knows which choice crate is targeted
+    const ringGeo = new THREE.RingGeometry(1.18, 1.44, 28);
+    ringGeo.rotateX(-Math.PI / 2);
+    const focusRingMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const focusRing = new THREE.Mesh(ringGeo, focusRingMat);
+    focusRing.position.set(RIGHT_CRATE_SLOT_X[slotIndex], 0.14, CRATE_Z);
+    focusRing.visible = false;
+
+    return {
+      group: g,
+      sideMat,
+      faceCanvas,
+      previewSlot,
+      focusRing,
+      focusRingMat,
+      lastPreviewKey: '',
+      lastFaceKey: '',
+    };
   }
 
   private buildEliteVisual(): EliteVisual {
@@ -843,40 +886,68 @@ export class GameRenderer {
   }
 
   private syncRightCrate(state: SimState): void {
-    const crate = state.crate;
-    const shakeX = crate.shake > 0 ? Math.sin(this.elapsedRender * 70) * crate.shake * 0.2 : 0;
-    const squash = crate.hitFlash > 0 ? 1.05 : 1.0;
+    for (let i = 0; i < 2; i++) {
+      const crate = state.crates[i];
+      const vis = this.crateVisuals[i];
+      const isFocused = state.activeCrateSlot === i && crate.dropY <= 0.6;
+      const shakeX = crate.shake > 0 ? Math.sin(this.elapsedRender * 70 + i * 2) * crate.shake * 0.18 : 0;
+      const focusBoost = isFocused ? 1.04 : 1.0;
+      const squash = crate.hitFlash > 0 ? 1.05 : 1.0;
 
-    this.crateGroup.position.set(crate.x + shakeX, crate.dropY, crate.z);
-    this.crateGroup.scale.set(squash, 1 / squash, squash);
+      vis.group.position.set(crate.x + shakeX, crate.dropY, crate.z);
+      vis.group.scale.set(squash * focusBoost, (1 / squash) * focusBoost, squash * focusBoost);
 
-    // Rotate 3D weapon preview floating on top of crate
-    this.crateWeaponSlot.rotation.y = this.elapsedRender * 2.1;
-    this.crateWeaponSlot.position.y = 3.05 + Math.sin(this.elapsedRender * 4.2) * 0.16;
+      // Tint crate sides cleanly by category
+      const sideHex =
+        crate.rewardKind === 'heal'
+          ? 0x064e3b
+          : crate.rewardKind === 'stat'
+            ? 0x78350f
+            : crate.isOverdrive
+              ? 0x713f12
+              : 0x1e1b4b;
+      vis.sideMat.color.setHex(sideHex);
 
-    if (
-      this.crateWeaponKind !== crate.visualKind ||
-      this.crateLastOverdriveLevel !== crate.overdriveLevel
-    ) {
-      this.crateWeaponKind = crate.visualKind;
-      this.crateLastOverdriveLevel = crate.overdriveLevel;
-      this.crateWeaponSlot.clear();
-      this.crateWeaponSlot.add(buildWeaponPreviewModel(crate.visualKind, crate.overdriveLevel));
-    }
+      // Focus ring pulse under whichever choice crate the player is locked onto
+      vis.focusRing.visible = isFocused;
+      if (isFocused) {
+        const ringPulse = 1 + Math.sin(this.elapsedRender * 12) * 0.06;
+        vis.focusRing.scale.setScalar(ringPulse);
+        vis.focusRingMat.color.setHex(crate.accentColor);
+      }
 
-    const hpInt = Math.ceil(crate.hp);
-    if (
-      hpInt !== this.crateLastHp ||
-      crate.targetTier !== this.crateLastTier ||
-      crate.isOverdrive !== this.crateLastOverdrive
-    ) {
-      this.crateLastHp = hpInt;
-      this.crateLastTier = crate.targetTier;
-      this.crateLastOverdrive = crate.isOverdrive;
-      const title = crate.isOverdrive
-        ? getOverdriveMeta(crate.overdriveLevel).name
-        : `T${crate.targetTier} ${WEAPONS[crate.targetTier].name}`;
-      drawCrateFace(this.crateFaceCanvas, crate.hp, crate.maxHp, title, crate.isOverdrive);
+      // Rotate 3D preview model floating above crate
+      vis.previewSlot.rotation.y = this.elapsedRender * 2.1 + i * 1.1;
+      vis.previewSlot.position.y = 2.72 + Math.sin(this.elapsedRender * 4.2 + i * 1.4) * 0.14;
+
+      const previewKey = `${crate.visualKind}:${crate.overdriveLevel}:${crate.overdriveVariant ?? ''}`;
+      if (vis.lastPreviewKey !== previewKey) {
+        vis.lastPreviewKey = previewKey;
+        vis.previewSlot.clear();
+        vis.previewSlot.add(
+          buildCratePreviewModel(
+            crate.visualKind as CratePreviewKind,
+            crate.overdriveLevel,
+            crate.overdriveVariant,
+          ),
+        );
+      }
+
+      const hpInt = Math.ceil(crate.hp);
+      const faceKey = `${hpInt}:${crate.tag}:${crate.title}:${crate.rewardKind}:${crate.isOverdrive}:${isFocused}`;
+      if (vis.lastFaceKey !== faceKey) {
+        vis.lastFaceKey = faceKey;
+        drawCrateFace(
+          vis.faceCanvas,
+          crate.hp,
+          crate.maxHp,
+          crate.tag,
+          crate.title,
+          crate.rewardKind,
+          crate.isOverdrive,
+          isFocused,
+        );
+      }
     }
   }
 

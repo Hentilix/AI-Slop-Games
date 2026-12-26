@@ -104,9 +104,14 @@ export function createRightLaneTexture(): THREE.CanvasTexture {
   ctx.fillStyle = '#2e2447';
   ctx.fillRect(0, 0, 256, 256);
 
-  ctx.strokeStyle = 'rgba(192, 132, 252, 0.25)';
+  ctx.strokeStyle = 'rgba(192, 132, 252, 0.22)';
   ctx.lineWidth = 4;
-  ctx.strokeRect(12, 12, 232, 232);
+  ctx.strokeRect(10, 10, 236, 236);
+
+  // Center dashed divider separating the two side-by-side choice sub-lanes
+  ctx.fillStyle = 'rgba(250, 204, 21, 0.35)';
+  ctx.fillRect(124, 18, 8, 92);
+  ctx.fillRect(124, 146, 8, 92);
 
   ctx.fillStyle = '#a855f7';
   ctx.fillRect(0, 0, 10, 256);
@@ -186,15 +191,24 @@ export function drawCrateFace(
   dlc: DynamicLabelCanvas,
   hp: number,
   maxHp: number,
+  tag: string,
   title: string,
+  rewardKind: 'weapon' | 'stat' | 'heal',
   isOverdrive: boolean,
+  isFocused: boolean,
 ): void {
   const { ctx, canvas, texture } = dlc;
   const ratio = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
 
-  // Background shifts warmer as crate approaches breaking
+  // Color-coded background by choice category
   const bg = ctx.createLinearGradient(0, 0, 0, canvas.height);
-  if (isOverdrive) {
+  if (rewardKind === 'heal') {
+    bg.addColorStop(0, ratio < 0.35 ? '#15803d' : '#065f46');
+    bg.addColorStop(1, '#022c22');
+  } else if (rewardKind === 'stat') {
+    bg.addColorStop(0, ratio < 0.35 ? '#b45309' : '#78350f');
+    bg.addColorStop(1, '#451a03');
+  } else if (isOverdrive) {
     bg.addColorStop(0, '#92400e');
     bg.addColorStop(1, '#451a03');
   } else {
@@ -204,39 +218,70 @@ export function drawCrateFace(
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Outer metallic frame
-  ctx.strokeStyle = isOverdrive ? '#fbbf24' : '#a855f7';
-  ctx.lineWidth = 14;
+  // Outer metallic frame (bright glowing rim when player is locked onto this choice crate)
+  const borderColor = isFocused
+    ? '#fef08a'
+    : rewardKind === 'heal'
+      ? '#4ade80'
+      : rewardKind === 'stat'
+        ? '#f59e0b'
+        : isOverdrive
+          ? '#fbbf24'
+          : '#a855f7';
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = isFocused ? 18 : 13;
   ctx.strokeRect(10, 10, canvas.width - 20, canvas.height - 20);
 
-  // Title banner
-  ctx.fillStyle = 'rgba(0,0,0,0.45)';
-  ctx.fillRect(16, 22, canvas.width - 32, 44);
-  ctx.fillStyle = '#fde047';
-  const titleFontSize = title.length > 9 ? 19 : 23;
-  ctx.font = `900 ${titleFontSize}px system-ui, "PingFang SC", sans-serif`;
+  // Top category pill
+  const pillColor =
+    rewardKind === 'heal'
+      ? '#16a34a'
+      : rewardKind === 'stat'
+        ? '#d97706'
+        : isOverdrive
+          ? '#eab308'
+          : '#7c3aed';
+  ctx.fillStyle = pillColor;
+  ctx.fillRect(46, 18, canvas.width - 92, 30);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 18px system-ui, "PingFang SC", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(title, canvas.width / 2, 44);
+  ctx.fillText(tag, canvas.width / 2, 33);
 
-  // Huge HP digits (scales cleanly for 5-6 digit late-game crates)
+  // Title banner
+  ctx.fillStyle = 'rgba(0,0,0,0.48)';
+  ctx.fillRect(16, 52, canvas.width - 32, 38);
+  ctx.fillStyle = rewardKind === 'heal' ? '#86efac' : '#fde047';
+  const titleFontSize = title.length > 7 ? 20 : 24;
+  ctx.font = `900 ${titleFontSize}px system-ui, "PingFang SC", sans-serif`;
+  ctx.fillText(title, canvas.width / 2, 71);
+
+  // Huge HP digits
   const hpText = `${Math.ceil(hp)}`;
-  const hpFontSize = hpText.length >= 6 ? 58 : hpText.length === 5 ? 68 : hpText.length === 4 ? 80 : 92;
+  const hpFontSize = hpText.length >= 6 ? 56 : hpText.length === 5 ? 66 : hpText.length === 4 ? 76 : 86;
   ctx.fillStyle = '#ffffff';
   ctx.font = `900 ${hpFontSize}px system-ui, sans-serif`;
   ctx.shadowColor = 'rgba(0,0,0,0.65)';
   ctx.shadowBlur = 10;
-  ctx.fillText(hpText, canvas.width / 2, 134);
+  ctx.fillText(hpText, canvas.width / 2, 145);
   ctx.shadowBlur = 0;
 
   // HP progress bar
-  const barX = 28;
-  const barY = 198;
-  const barW = canvas.width - 56;
-  const barH = 26;
+  const barX = 26;
+  const barY = 202;
+  const barW = canvas.width - 52;
+  const barH = 24;
   ctx.fillStyle = 'rgba(255,255,255,0.18)';
   ctx.fillRect(barX, barY, barW, barH);
-  ctx.fillStyle = ratio < 0.35 ? '#ef4444' : isOverdrive ? '#f59e0b' : '#38bdf8';
+  ctx.fillStyle =
+    ratio < 0.35
+      ? '#ef4444'
+      : rewardKind === 'heal'
+        ? '#4ade80'
+        : rewardKind === 'stat'
+          ? '#fbbf24'
+          : '#38bdf8';
   ctx.fillRect(barX, barY, barW * ratio, barH);
 
   texture.needsUpdate = true;

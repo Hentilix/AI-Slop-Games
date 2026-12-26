@@ -7,10 +7,10 @@ import {
   MAX_VISUAL_SQUAD_UNITS,
   PLAYER_Z,
   REINFORCEMENT_TILE_PITCH,
-  RIGHT_LANE_CENTER_X,
+  RIGHT_CRATE_SLOT_X,
   SIM_DT,
 } from '../src/config/constants';
-import { getOverdriveMeta, MAX_WEAPON_TIER, WEAPONS } from '../src/config/weapons';
+import { getOverdriveMeta, MAX_WEAPON_RANK, MAX_WEAPON_TIER, WEAPONS } from '../src/config/weapons';
 import { CAMPAIGN_WAVES, TOTAL_CAMPAIGN_WAVES } from '../src/config/waves';
 import { GameSimulation } from '../src/sim/simulation';
 
@@ -86,20 +86,133 @@ describe('Three-Lane Defense Simulation', () => {
     }
   });
 
-  test('shooting right-lane weapon crate down to 0 HP upgrades weapon tier and spawns next crate', () => {
+  test('right-lane two-choice crates focus-lock chosen slot without damaging sibling and spawn a new pair', () => {
     const sim = new GameSimulation(7);
     sim.startGame();
     expect(sim.state.weaponTier).toBe(0);
-    expect(sim.state.crate.hp).toBe(WEAPONS[1].crateHp);
+    expect(sim.state.crates.length).toBe(2);
+    // Opening pair is Rank 1 Twin Rapid (slot 0) vs Shotgun (slot 1)
+    expect(sim.state.crates[0].targetTier).toBe(1);
+    expect(sim.state.crates[1].targetTier).toBe(2);
 
-    // Boost squad slightly and park in right lane
+    const siblingInitialHp = sim.state.crates[0].hp;
+
+    // Aim specifically at slot 1 (Shotgun)
     sim.debugAddSquad(7);
-    sim.setTargetX(RIGHT_LANE_CENTER_X);
-    stepSeconds(sim, 2.8);
+    sim.setTargetX(RIGHT_CRATE_SLOT_X[1]);
+    stepSeconds(sim, 0.5);
 
-    expect(sim.state.weaponTier).toBeGreaterThanOrEqual(1);
+    // Slot 1 takes damage while sibling slot 0 stays completely untouched
+    expect(sim.state.activeCrateSlot).toBe(1);
+    expect(sim.state.crates[1].hp).toBeLessThan(sim.state.crates[1].maxHp);
+    expect(sim.state.crates[0].hp).toBe(siblingInitialHp);
+
+    // Finish breaking slot 1 -> unlocks Shotgun (tier 2) and spawns a fresh pair
+    stepSeconds(sim, 3.0);
+    expect(sim.state.weaponTier).toBe(2);
+    expect(sim.state.weaponRank).toBe(1);
     expect(sim.state.stats.cratesBroken).toBeGreaterThanOrEqual(1);
-    expect(sim.state.crate.targetTier).toBe(sim.state.weaponTier + 1);
+    expect(sim.state.crates.length).toBe(2);
+  });
+
+  test('stat and heal choice crates apply permanent buffs, repair defense HP, and push back mobs', () => {
+    const sim = new GameSimulation(31);
+    sim.startGame();
+    sim.debugAddSquad(10);
+    sim.state.defenseHp = 5;
+    sim.state.enemies.push({
+      id: 7777,
+      kind: 'mob',
+      x: 0,
+      z: 2.0,
+      radius: 0.32,
+      hp: 500,
+      maxHp: 500,
+      speed: 0.1,
+      hitFlash: 0,
+      wobblePhase: 0,
+    });
+
+    // Inject a Stat Damage crate in slot 0 and a Heal crate in slot 1
+    sim.state.crates = [
+      {
+        slotIndex: 0,
+        x: RIGHT_CRATE_SLOT_X[0],
+        z: 4.5,
+        dropY: 0,
+        hp: 15,
+        maxHp: 15,
+        rewardKind: 'stat',
+        targetTier: 0,
+        isOverdrive: false,
+        overdriveLevel: 0,
+        statKind: 'damage',
+        statAmount: 0.3,
+        tag: '强化',
+        title: '火力 +30%',
+        subtitle: '全队永久伤害 +30%',
+        accentColor: 0xf59e0b,
+        visualKind: 'stat_damage',
+        hitFlash: 0,
+        shake: 0,
+      },
+      {
+        slotIndex: 1,
+        x: RIGHT_CRATE_SLOT_X[1],
+        z: 4.5,
+        dropY: 0,
+        hp: 15,
+        maxHp: 15,
+        rewardKind: 'heal',
+        targetTier: 0,
+        isOverdrive: false,
+        overdriveLevel: 0,
+        healAmount: 4,
+        tag: '维修',
+        title: '防线 +4HP',
+        subtitle: '回复防线 +4 HP 并击退怪潮',
+        accentColor: 0x22c55e,
+        visualKind: 'heal_wall',
+        hitFlash: 0,
+        shake: 0,
+      },
+    ];
+
+    // Choose Heal crate (slot 1)
+    sim.setTargetX(RIGHT_CRATE_SLOT_X[1]);
+    stepSeconds(sim, 0.8);
+    expect(sim.state.defenseHp).toBe(9);
+    const pushedMob = sim.state.enemies.find((e) => e.id === 7777);
+    expect(pushedMob).toBeDefined();
+    expect(pushedMob!.z).toBeLessThan(0);
+
+    // Now test Stat Damage crate in slot 0
+    sim.state.crates[0] = {
+      slotIndex: 0,
+      x: RIGHT_CRATE_SLOT_X[0],
+      z: 4.5,
+      dropY: 0,
+      hp: 15,
+      maxHp: 15,
+      rewardKind: 'stat',
+      targetTier: 0,
+      isOverdrive: false,
+      overdriveLevel: 0,
+      statKind: 'pierce',
+      statAmount: 1,
+      tag: '强化',
+      title: '穿透 +1',
+      subtitle: '子弹穿透 +1 · 伤害 +12%',
+      accentColor: 0x22d3ee,
+      visualKind: 'stat_pierce',
+      hitFlash: 0,
+      shake: 0,
+    };
+    const prevDmg = sim.state.damageMultiplier;
+    sim.setTargetX(RIGHT_CRATE_SLOT_X[0]);
+    stepSeconds(sim, 0.8);
+    expect(sim.state.bonusPierce).toBe(1);
+    expect(sim.state.damageMultiplier).toBeGreaterThan(prevDmg);
   });
 
   test('normal mob crossing defense line deducts defense HP and sacrifices 1 squad member', () => {
@@ -200,34 +313,39 @@ describe('Three-Lane Defense Simulation', () => {
     expect(sim.state.wave).toBe(TOTAL_CAMPAIGN_WAVES + 1);
   });
 
-  test('breaking max-tier crate transitions to repeatable evolving Overdrive crates', () => {
+  test('breaking max-tier crate transitions to repeatable evolving Overdrive choice crates', () => {
     const sim = new GameSimulation(88);
     sim.startGame();
     sim.state.weaponTier = MAX_WEAPON_TIER;
-    sim.state.crate = {
-      x: RIGHT_LANE_CENTER_X,
+    sim.state.weaponRank = MAX_WEAPON_RANK;
+    sim.state.crates[0] = {
+      slotIndex: 0,
+      x: RIGHT_CRATE_SLOT_X[0],
       z: 4.5,
       dropY: 0,
       hp: 10,
       maxHp: 10,
+      rewardKind: 'weapon',
       targetTier: MAX_WEAPON_TIER,
       isOverdrive: true,
       overdriveLevel: 1,
+      overdriveVariant: 'blast',
+      tag: '超载·爆破',
+      title: getOverdriveMeta(1).name,
+      subtitle: '伤害+32% · 爆炸范围↑',
+      accentColor: getOverdriveMeta(1).color,
       visualKind: 'overdrive',
       hitFlash: 0,
       shake: 0,
     };
     sim.debugAddSquad(5);
-    sim.setTargetX(RIGHT_LANE_CENTER_X);
+    sim.setTargetX(RIGHT_CRATE_SLOT_X[0]);
 
     stepSeconds(sim, 1.0);
 
     expect(sim.state.overdriveLevel).toBeGreaterThanOrEqual(1);
     expect(sim.state.damageMultiplier).toBeGreaterThan(1.0);
-    expect(sim.state.crate.isOverdrive).toBe(true);
-    expect(sim.state.crate.visualKind).toBe('overdrive');
-    expect(sim.state.crate.overdriveLevel).toBe(sim.state.overdriveLevel + 1);
-    expect(sim.state.crate.hp).toBeGreaterThan(50000);
+    expect(sim.state.crates.length).toBe(2);
     expect(getOverdriveMeta(1).name).not.toBe(getOverdriveMeta(2).name);
   });
 

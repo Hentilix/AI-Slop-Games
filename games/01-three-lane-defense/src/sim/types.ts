@@ -1,8 +1,12 @@
-import type { WeaponVisualKind } from '../config/weapons';
+import type { CratePreviewKind } from '../config/weapons';
 
 export type GamePhase = 'title' | 'playing' | 'victory' | 'gameover';
 
 export type EnemyKind = 'mob' | 'elite' | 'boss';
+
+export type CrateRewardKind = 'weapon' | 'stat' | 'heal';
+
+export type StatBuffKind = 'damage' | 'firerate' | 'pierce' | 'squad';
 
 export interface SquadUnitSlot {
   x: number;
@@ -65,15 +69,25 @@ export interface LeftLaneBlocker {
 }
 
 export interface WeaponCrate {
+  slotIndex: 0 | 1;
   x: number;
   z: number;
   dropY: number; // >0 while dropping in from above
   hp: number;
   maxHp: number;
-  targetTier: number; // next weapon tier, or MAX_WEAPON_TIER for overdrive
+  rewardKind: CrateRewardKind;
+  targetTier: number; // WEAPONS index for weapon crates
   isOverdrive: boolean;
   overdriveLevel: number; // 0 for normal tiers, >=1 for procedural overdrive tiers
-  visualKind: WeaponVisualKind;
+  overdriveVariant?: 'blast' | 'pierce';
+  statKind?: StatBuffKind;
+  statAmount?: number;
+  healAmount?: number;
+  tag: string;
+  title: string;
+  subtitle: string;
+  accentColor: number;
+  visualKind: CratePreviewKind;
   hitFlash: number;
   shake: number;
 }
@@ -87,6 +101,8 @@ export interface SimEvent {
     | 'pickup'
     | 'crate_hit'
     | 'crate_break'
+    | 'crate_dismiss'
+    | 'heal'
     | 'blocker_hit'
     | 'blocker_break'
     | 'breach'
@@ -133,8 +149,12 @@ export interface SimState {
   breachFlashTimer: number;
 
   weaponTier: number;
+  weaponRank: number;
   overdriveLevel: number;
   damageMultiplier: number;
+  fireRateMultiplier: number;
+  bonusPierce: number;
+  bonusSplashRadius: number;
   fireCooldown: number;
   pickupCombo: number;
   pickupComboTimer: number;
@@ -144,7 +164,8 @@ export interface SimState {
   bullets: Bullet[];
   reinforcementTiles: ReinforcementTile[];
   leftBlocker: LeftLaneBlocker;
-  crate: WeaponCrate;
+  crates: [WeaponCrate, WeaponCrate];
+  activeCrateSlot: -1 | 0 | 1;
 
   conveyorOffset: number;
   stats: SimStats;

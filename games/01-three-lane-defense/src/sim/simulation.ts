@@ -27,22 +27,25 @@ import {
   PLAYER_MIN_X,
   PLAYER_Z,
   REINFORCEMENT_TILE_PITCH,
+  RIGHT_CRATE_SLOT_X,
   RIGHT_LANE_CENTER_X,
   RIGHT_LANE_MIN_X,
   SPAWN_Z,
 } from '../config/constants';
 import {
   getOverdriveMeta,
+  MAX_WEAPON_RANK,
   MAX_WEAPON_TIER,
   OVERDRIVE_BASE_CRATE_HP,
   OVERDRIVE_DAMAGE_BONUS,
   OVERDRIVE_HP_GROWTH,
+  WEAPON_RANK_BANDS,
   WEAPONS,
   type WeaponDef,
 } from '../config/weapons';
 import { getWaveDef, TOTAL_CAMPAIGN_WAVES } from '../config/waves';
 import { SeededRng } from './rng';
-import type { Enemy, EnemyKind, SimState, SquadUnitSlot, WeaponCrate } from './types';
+import type { Enemy, EnemyKind, SimState, SquadUnitSlot, StatBuffKind, WeaponCrate } from './types';
 
 // Precomputed tight phalanx spiral offsets for up to 24 visible squad units
 // Compact footprint (~1.3 half-width max) so standing in Center Lane doesn't accidentally farm side lanes
@@ -71,6 +74,8 @@ export class GameSimulation {
   private nextId = 1;
   private mobSpawnAcc = 0;
   private blockerSpawnedForWave = 0;
+  private nonWeaponPicksAtRank = 0;
+  private lastPairKind = '';
   private shootSoundCooldown = 0;
   private recoilPhase = 0;
 
@@ -96,6 +101,8 @@ export class GameSimulation {
     this.nextId = 1;
     this.mobSpawnAcc = 0;
     this.blockerSpawnedForWave = 0;
+    this.nonWeaponPicksAtRank = 0;
+    this.lastPairKind = '';
     this.shootSoundCooldown = 0;
     this.recoilPhase = 0;
     this.state = this.createInitialState();
@@ -240,8 +247,12 @@ export class GameSimulation {
       breachFlashTimer: 0,
 
       weaponTier: 0,
+      weaponRank: 0,
       overdriveLevel: 0,
       damageMultiplier: 1.0,
+      fireRateMultiplier: 1.0,
+      bonusPierce: 0,
+      bonusSplashRadius: 0,
       fireCooldown: 0,
       pickupCombo: 0,
       pickupComboTimer: 0,
@@ -261,7 +272,8 @@ export class GameSimulation {
         rewardCount: 0,
         rewardValue: 1,
       },
-      crate: this.createCrateForNextTier(0, 0, false),
+      crates: this.createInitialChoicePair(),
+      activeCrateSlot: -1,
 
       conveyorOffset: 0,
       stats: {
@@ -275,32 +287,334 @@ export class GameSimulation {
     };
   }
 
-  private createCrateForNextTier(
-    currentTier: number,
-    overdriveLevel: number,
+  private createInitialChoicePair(): [WeaponCrate, WeaponCrate] {
+    // Opening pair is always Rank 1 Weapon A vs Weapon B so players experience branching choices immediately
+    const c0 = this.makeWeaponCrate(0, 1, 1.0, false);
+    const c1 = this.makeWeaponCrate(1, 2, 1.0, false);
+    this.lastPairKind = 'weapon_vs_weapon';
+    return [c0, c1];
+  }
+
+  private getStageBaseCrateHp(weaponRank: number, overdriveLevel: number): number {
+    if (weaponRank < MAX_WEAPON_RANK) {
+      const band = WEAPON_RANK_BANDS[weaponRank];
+      const baseHp = WEAPONS[band[0]].crateHp;
+      const nonWeaponScale = 1 + this.nonWeaponPicksAtRank * 0.28;
+      return Math.round(baseHp * nonWeaponScale);
+    }
+    const baseOd = Math.round(
+      OVERDRIVE_BASE_CRATE_HP * Math.pow(OVERDRIVE_HP_GROWTH, overdriveLevel),
+    );
+    return Math.round(baseOd * (1 + this.nonWeaponPicksAtRank * 0.18));
+  }
+
+  private makeWeaponCrate(
+    slotIndex: 0 | 1,
+    tier: number,
+    hpScale: number,
     animateDrop: boolean,
   ): WeaponCrate {
-    const isOverdrive = currentTier >= MAX_WEAPON_TIER;
-    const nextTier = isOverdrive ? MAX_WEAPON_TIER : currentTier + 1;
-    const nextOverdriveLevel = isOverdrive ? overdriveLevel + 1 : 0;
-    const weaponDef = WEAPONS[nextTier];
-    const hp = isOverdrive
-      ? Math.round(OVERDRIVE_BASE_CRATE_HP * Math.pow(OVERDRIVE_HP_GROWTH, overdriveLevel))
-      : weaponDef.crateHp;
-
+    const def = WEAPONS[tier];
+    const hp = Math.max(20, Math.round(def.crateHp * hpScale));
     return {
-      x: RIGHT_LANE_CENTER_X,
+      slotIndex,
+      x: RIGHT_CRATE_SLOT_X[slotIndex],
       z: CRATE_Z,
       dropY: animateDrop ? 7.5 : 0,
       hp,
       maxHp: hp,
-      targetTier: nextTier,
-      isOverdrive,
-      overdriveLevel: nextOverdriveLevel,
-      visualKind: isOverdrive ? 'overdrive' : weaponDef.visualKind,
+      rewardKind: 'weapon',
+      targetTier: tier,
+      isOverdrive: false,
+      overdriveLevel: 0,
+      tag: `武器 R${def.rank}`,
+      title: def.name,
+      subtitle: def.shortDesc,
+      accentColor: def.bulletColor,
+      visualKind: def.visualKind,
       hitFlash: 0,
       shake: 0,
     };
+  }
+
+  private makeOverdriveCrate(
+    slotIndex: 0 | 1,
+    nextOverdriveLevel: number,
+    variant: 'blast' | 'pierce',
+    hpScale: number,
+    animateDrop: boolean,
+  ): WeaponCrate {
+    const meta = getOverdriveMeta(nextOverdriveLevel + (variant === 'pierce' ? 1 : 0));
+    const baseHp = Math.round(
+      OVERDRIVE_BASE_CRATE_HP * Math.pow(OVERDRIVE_HP_GROWTH, Math.max(0, nextOverdriveLevel - 1)),
+    );
+    const hp = Math.max(1000, Math.round(baseHp * hpScale));
+    return {
+      slotIndex,
+      x: RIGHT_CRATE_SLOT_X[slotIndex],
+      z: CRATE_Z,
+      dropY: animateDrop ? 7.5 : 0,
+      hp,
+      maxHp: hp,
+      rewardKind: 'weapon',
+      targetTier: MAX_WEAPON_TIER,
+      isOverdrive: true,
+      overdriveLevel: nextOverdriveLevel,
+      overdriveVariant: variant,
+      tag: variant === 'blast' ? '超载·爆破' : '超载·穿甲',
+      title: meta.name,
+      subtitle: variant === 'blast' ? '伤害+32% · 爆炸范围↑' : '伤害+26% · 穿透+1',
+      accentColor: meta.color,
+      visualKind: 'overdrive',
+      hitFlash: 0,
+      shake: 0,
+    };
+  }
+
+  private makeStatCrate(
+    slotIndex: 0 | 1,
+    statKind: StatBuffKind,
+    stageBaseHp: number,
+    wave: number,
+    animateDrop: boolean,
+  ): WeaponCrate {
+    const hp = Math.max(35, Math.round(stageBaseHp * 0.74));
+    if (statKind === 'damage') {
+      return {
+        slotIndex,
+        x: RIGHT_CRATE_SLOT_X[slotIndex],
+        z: CRATE_Z,
+        dropY: animateDrop ? 7.5 : 0,
+        hp,
+        maxHp: hp,
+        rewardKind: 'stat',
+        targetTier: this.state.weaponTier,
+        isOverdrive: false,
+        overdriveLevel: 0,
+        statKind: 'damage',
+        statAmount: 0.3,
+        tag: '强化',
+        title: '火力 +30%',
+        subtitle: '全队永久伤害 +30%',
+        accentColor: 0xf59e0b,
+        visualKind: 'stat_damage',
+        hitFlash: 0,
+        shake: 0,
+      };
+    }
+    if (statKind === 'firerate') {
+      return {
+        slotIndex,
+        x: RIGHT_CRATE_SLOT_X[slotIndex],
+        z: CRATE_Z,
+        dropY: animateDrop ? 7.5 : 0,
+        hp,
+        maxHp: hp,
+        rewardKind: 'stat',
+        targetTier: this.state.weaponTier,
+        isOverdrive: false,
+        overdriveLevel: 0,
+        statKind: 'firerate',
+        statAmount: 0.22,
+        tag: '强化',
+        title: '射速 +22%',
+        subtitle: '全队永久射速 +22%',
+        accentColor: 0x38bdf8,
+        visualKind: 'stat_firerate',
+        hitFlash: 0,
+        shake: 0,
+      };
+    }
+    if (statKind === 'pierce') {
+      return {
+        slotIndex,
+        x: RIGHT_CRATE_SLOT_X[slotIndex],
+        z: CRATE_Z,
+        dropY: animateDrop ? 7.5 : 0,
+        hp: Math.max(40, Math.round(stageBaseHp * 0.78)),
+        maxHp: Math.max(40, Math.round(stageBaseHp * 0.78)),
+        rewardKind: 'stat',
+        targetTier: this.state.weaponTier,
+        isOverdrive: false,
+        overdriveLevel: 0,
+        statKind: 'pierce',
+        statAmount: 1,
+        tag: '强化',
+        title: '穿透 +1',
+        subtitle: '子弹穿透 +1 · 伤害 +12%',
+        accentColor: 0x22d3ee,
+        visualKind: 'stat_pierce',
+        hitFlash: 0,
+        shake: 0,
+      };
+    }
+    // squad burst
+    const reinforceAmt = Math.min(36, 10 + wave * 2);
+    return {
+      slotIndex,
+      x: RIGHT_CRATE_SLOT_X[slotIndex],
+      z: CRATE_Z,
+      dropY: animateDrop ? 7.5 : 0,
+      hp: Math.max(35, Math.round(stageBaseHp * 0.68)),
+      maxHp: Math.max(35, Math.round(stageBaseHp * 0.68)),
+      rewardKind: 'stat',
+      targetTier: this.state.weaponTier,
+      isOverdrive: false,
+      overdriveLevel: 0,
+      statKind: 'squad',
+      statAmount: reinforceAmt,
+      tag: '援军',
+      title: `空降 +${reinforceAmt}兵`,
+      subtitle: `立即增援 +${reinforceAmt} 兵 · 伤害 +10%`,
+      accentColor: 0x60a5fa,
+      visualKind: 'stat_squad',
+      hitFlash: 0,
+      shake: 0,
+    };
+  }
+
+  private makeHealCrate(
+    slotIndex: 0 | 1,
+    stageBaseHp: number,
+    animateDrop: boolean,
+  ): WeaponCrate {
+    const hp = Math.max(30, Math.round(stageBaseHp * 0.6));
+    const healAmount = 4;
+    const isFull = this.state.defenseHp >= this.state.maxDefenseHp;
+    return {
+      slotIndex,
+      x: RIGHT_CRATE_SLOT_X[slotIndex],
+      z: CRATE_Z,
+      dropY: animateDrop ? 7.5 : 0,
+      hp,
+      maxHp: hp,
+      rewardKind: 'heal',
+      targetTier: this.state.weaponTier,
+      isOverdrive: false,
+      overdriveLevel: 0,
+      healAmount,
+      tag: isFull ? '加固' : '维修',
+      title: isFull ? '防线上限 +2' : `防线 +${healAmount}HP`,
+      subtitle: isFull ? '防线上限 +2 并击退前排怪潮' : `回复防线 +${healAmount} HP 并击退怪潮`,
+      accentColor: 0x22c55e,
+      visualKind: 'heal_wall',
+      hitFlash: 0,
+      shake: 0,
+    };
+  }
+
+  private pickDistinctStats(exclude?: StatBuffKind): StatBuffKind {
+    const pool: StatBuffKind[] = ['damage', 'firerate', 'pierce', 'squad'].filter(
+      (k) => k !== exclude && !(k === 'firerate' && this.state.fireRateMultiplier >= 2.4),
+    ) as StatBuffKind[];
+    const idx = Math.floor(this.rng.next() * pool.length);
+    return pool[idx] ?? 'damage';
+  }
+
+  private createNextChoicePair(animateDrop: boolean): [WeaponCrate, WeaponCrate] {
+    const s = this.state;
+    const stageBaseHp = this.getStageBaseCrateHp(s.weaponRank, s.overdriveLevel);
+    const nonWeaponScale = 1 + this.nonWeaponPicksAtRank * 0.28;
+    const lowHp = s.defenseHp <= Math.max(6, Math.floor(s.maxDefenseHp * 0.65));
+    const injured = s.defenseHp < s.maxDefenseHp;
+
+    // Roll a varied pair pattern while ensuring weapon upgrades stay reliably accessible
+    const patterns: Array<{ kind: string; weight: number }> = [
+      { kind: 'weapon_vs_weapon', weight: this.lastPairKind === 'weapon_vs_weapon' ? 18 : 38 },
+      { kind: 'weapon_vs_stat', weight: this.lastPairKind === 'weapon_vs_stat' ? 18 : 36 },
+      {
+        kind: 'weapon_vs_heal',
+        weight: lowHp ? 46 : injured ? 26 : 12,
+      },
+      {
+        kind: 'stat_vs_stat',
+        weight:
+          s.weaponRank >= 1 && this.nonWeaponPicksAtRank < 2 && this.lastPairKind !== 'stat_vs_stat'
+            ? 14
+            : 0,
+      },
+      {
+        kind: 'stat_vs_heal',
+        weight:
+          lowHp && s.weaponRank >= 1 && this.lastPairKind !== 'stat_vs_heal' ? 20 : 0,
+      },
+    ];
+
+    const totalW = patterns.reduce((acc, p) => acc + p.weight, 0);
+    let roll = this.rng.next() * totalW;
+    let chosen = 'weapon_vs_weapon';
+    for (const p of patterns) {
+      roll -= p.weight;
+      if (roll <= 0) {
+        chosen = p.kind;
+        break;
+      }
+    }
+    this.lastPairKind = chosen;
+
+    const buildWeaponOption = (slot: 0 | 1, branchIdx: 0 | 1): WeaponCrate => {
+      if (s.weaponRank < MAX_WEAPON_RANK) {
+        const band = WEAPON_RANK_BANDS[s.weaponRank];
+        if (band.length >= 2) {
+          return this.makeWeaponCrate(slot, band[branchIdx], nonWeaponScale, animateDrop);
+        }
+        // Rank 5: Star-Core Nova vs Overdrive Mk.1
+        if (branchIdx === 0) {
+          return this.makeWeaponCrate(slot, band[0], nonWeaponScale, animateDrop);
+        }
+        return this.makeOverdriveCrate(
+          slot,
+          s.overdriveLevel + 1,
+          'pierce',
+          nonWeaponScale * 0.6,
+          animateDrop,
+        );
+      }
+      return this.makeOverdriveCrate(
+        slot,
+        s.overdriveLevel + 1,
+        branchIdx === 0 ? 'blast' : 'pierce',
+        1 + this.nonWeaponPicksAtRank * 0.18,
+        animateDrop,
+      );
+    };
+
+    let left: WeaponCrate;
+    let right: WeaponCrate;
+
+    if (chosen === 'weapon_vs_weapon') {
+      left = buildWeaponOption(0, 0);
+      right = buildWeaponOption(1, 1);
+    } else if (chosen === 'weapon_vs_stat') {
+      const branchIdx = this.rng.next() < 0.5 ? 0 : 1;
+      left = buildWeaponOption(0, branchIdx);
+      right = this.makeStatCrate(1, this.pickDistinctStats(), stageBaseHp, s.wave, animateDrop);
+    } else if (chosen === 'weapon_vs_heal') {
+      const branchIdx = this.rng.next() < 0.5 ? 0 : 1;
+      left = buildWeaponOption(0, branchIdx);
+      right = this.makeHealCrate(1, stageBaseHp, animateDrop);
+    } else if (chosen === 'stat_vs_stat') {
+      const stA = this.pickDistinctStats();
+      const stB = this.pickDistinctStats(stA);
+      left = this.makeStatCrate(0, stA, stageBaseHp, s.wave, animateDrop);
+      right = this.makeStatCrate(1, stB, stageBaseHp, s.wave, animateDrop);
+    } else {
+      left = this.makeStatCrate(0, this.pickDistinctStats(), stageBaseHp, s.wave, animateDrop);
+      right = this.makeHealCrate(1, stageBaseHp, animateDrop);
+    }
+
+    // 50% chance to flip left/right placement so choices stay fresh and attentive
+    if (this.rng.next() < 0.5) {
+      const tmp = left;
+      left = right;
+      right = tmp;
+      left.slotIndex = 0;
+      left.x = RIGHT_CRATE_SLOT_X[0];
+      right.slotIndex = 1;
+      right.x = RIGHT_CRATE_SLOT_X[1];
+    }
+
+    return [left, right];
   }
 
   public rebuildSquadSlots(): void {
@@ -372,6 +686,14 @@ export class GameSimulation {
     const targetTilt = Math.max(-0.26, Math.min(0.26, -vx * 0.018));
     s.playerTilt += (targetTilt - s.playerTilt) * Math.min(1, 16 * dt);
 
+    // Determine which of the two right-lane choice crates the squad is focused on
+    // Require crossing into the right lane (> RIGHT_LANE_MIN_X + 0.15) so center-lane play never locks crates
+    if (s.playerX >= RIGHT_LANE_MIN_X + 0.15) {
+      s.activeCrateSlot = s.playerX < RIGHT_LANE_CENTER_X ? 0 : 1;
+    } else {
+      s.activeCrateSlot = -1;
+    }
+
     // Sync slot world X smoothly without reallocating
     for (let i = 0; i < s.squadSlots.length; i++) {
       const off = FORMATION_OFFSETS[i];
@@ -383,12 +705,14 @@ export class GameSimulation {
   }
 
   private updateCrateDropAndFx(dt: number): void {
-    const crate = this.state.crate;
-    if (crate.dropY > 0) {
-      crate.dropY = Math.max(0, crate.dropY - dt * 28);
+    for (let i = 0; i < this.state.crates.length; i++) {
+      const crate = this.state.crates[i];
+      if (crate.dropY > 0) {
+        crate.dropY = Math.max(0, crate.dropY - dt * 28);
+      }
+      crate.hitFlash = Math.max(0, crate.hitFlash - dt);
+      crate.shake = Math.max(0, crate.shake - dt * 6);
     }
-    crate.hitFlash = Math.max(0, crate.hitFlash - dt);
-    crate.shake = Math.max(0, crate.shake - dt * 6);
 
     const b = this.state.leftBlocker;
     if (b.active) {
@@ -605,9 +929,10 @@ export class GameSimulation {
     s.fireCooldown -= dt;
     if (s.fireCooldown > 0 || s.squadSlots.length === 0) return;
 
-    // Gentle fire-rate scaling in overdrive while staying bullet-budget friendly
-    const overdriveRateScale = s.overdriveLevel > 0 ? Math.min(1.35, 1 + s.overdriveLevel * 0.05) : 1;
-    s.fireCooldown += 1 / (weapon.fireRate * overdriveRateScale);
+    // Fire-rate scaling from stat buffs + overdrive (capped gently so bullet count stays smooth)
+    const overdriveRateScale = s.overdriveLevel > 0 ? Math.min(1.3, 1 + s.overdriveLevel * 0.04) : 1;
+    const effectiveFireRate = weapon.fireRate * Math.min(2.6, s.fireRateMultiplier * overdriveRateScale);
+    s.fireCooldown += 1 / effectiveFireRate;
 
     const damageMult = s.damageMultiplier;
     const totalSlots = s.squadSlots.length;
@@ -625,9 +950,10 @@ export class GameSimulation {
 
     const activeColor =
       s.overdriveLevel > 0 ? getOverdriveMeta(s.overdriveLevel).color : weapon.bulletColor;
-    const extraPierce = s.overdriveLevel > 0 ? Math.min(4, Math.floor(s.overdriveLevel / 2)) : 0;
-    const extraRadius = s.overdriveLevel > 0 ? Math.min(0.6, s.overdriveLevel * 0.1) : 0;
+    const extraPierce = s.bonusPierce + (s.overdriveLevel > 0 ? Math.min(4, Math.floor(s.overdriveLevel / 2)) : 0);
+    const extraRadius = s.bonusSplashRadius + (s.overdriveLevel > 0 ? Math.min(0.6, s.overdriveLevel * 0.1) : 0);
     const sizeBoost = Math.min(1.45, 1 + Math.log10(Math.max(1, streamPower)) * 0.22);
+    const focusedCrate = s.activeCrateSlot !== -1 ? s.crates[s.activeCrateSlot] : null;
 
     let firedAny = false;
     for (let k = 0; k < streamCount; k++) {
@@ -650,11 +976,21 @@ export class GameSimulation {
           }
         }
 
+        const startX = slot.x + offsetX;
+        const startZ = slot.z - 0.55;
+        // Gently focus fire streams onto the selected right-lane choice crate so all shots land cleanly
+        if (focusedCrate) {
+          const aimDx = focusedCrate.x - startX;
+          const aimDz = Math.max(1.5, startZ - focusedCrate.z);
+          const aimAngle = Math.atan2(aimDx, aimDz);
+          angle = Math.max(-0.42, Math.min(0.42, aimAngle + angle * 0.35));
+        }
+
         const speed = weapon.bulletSpeed;
         s.bullets.push({
           id: this.nextId++,
-          x: slot.x + offsetX,
-          z: slot.z - 0.55,
+          x: startX,
+          z: startZ,
           vx: Math.sin(angle) * speed,
           vz: -Math.cos(angle) * speed,
           damage: weapon.damage * streamPower * damageMult,
@@ -694,28 +1030,28 @@ export class GameSimulation {
 
   private updateBullets(dt: number): void {
     const s = this.state;
-    const crate = s.crate;
     const blocker = s.leftBlocker;
+    const targetCrate = s.activeCrateSlot !== -1 ? s.crates[s.activeCrateSlot] : null;
 
     for (let i = s.bullets.length - 1; i >= 0; i--) {
       const b = s.bullets[i];
       b.x += b.vx * dt;
       b.z += b.vz * dt;
 
-      if (b.z < SPAWN_Z - 3 || b.x < LEFT_LANE_MIN_X - 1 || b.x > RIGHT_LANE_CENTER_X + 3) {
+      if (b.z < SPAWN_Z - 3 || b.x < LEFT_LANE_MIN_X - 1 || b.x > RIGHT_LANE_CENTER_X + 3.2) {
         this.removeBulletAt(i);
         continue;
       }
 
-      // 1. Check Right-Lane Weapon Crate hit (require moving toward right lane so center-lane play never accidentally cracks it)
+      // 1. Check Right-Lane Focused Choice Crate hit (only hits the chosen crate, zero accidental sibling damage)
       if (
-        crate.dropY <= 0.6 &&
-        s.playerX >= RIGHT_LANE_MIN_X - 0.75 &&
-        b.x >= RIGHT_LANE_MIN_X - 0.15 &&
-        Math.abs(b.x - crate.x) <= CRATE_HALF_W + b.radius &&
-        Math.abs(b.z - crate.z) <= CRATE_HALF_D + b.radius
+        targetCrate &&
+        targetCrate.dropY <= 0.6 &&
+        b.x >= RIGHT_LANE_MIN_X - 0.2 &&
+        Math.abs(b.x - targetCrate.x) <= CRATE_HALF_W + b.radius + 0.15 &&
+        Math.abs(b.z - targetCrate.z) <= CRATE_HALF_D + b.radius
       ) {
-        this.damageCrate(b.damage, b.x, b.z);
+        this.damageCrate(targetCrate.slotIndex, b.damage, b.x, b.z);
         this.removeBulletAt(i);
         continue;
       }
@@ -785,9 +1121,11 @@ export class GameSimulation {
     }
   }
 
-  private damageCrate(damage: number, hitX: number, hitZ: number): void {
+  private damageCrate(slotIndex: 0 | 1, damage: number, hitX: number, hitZ: number): void {
     const s = this.state;
-    const crate = s.crate;
+    const crate = s.crates[slotIndex];
+    if (crate.hp <= 0) return;
+
     crate.hp = Math.max(0, crate.hp - damage);
     crate.hitFlash = 0.06;
     crate.shake = Math.min(1, crate.shake + 0.45);
@@ -798,39 +1136,110 @@ export class GameSimulation {
         type: 'crate_hit',
         x: hitX,
         z: hitZ,
-        color: 0xfbbf24,
+        color: crate.accentColor,
       });
     }
 
     if (crate.hp <= 0) {
+      const sibling = s.crates[slotIndex === 0 ? 1 : 0];
       s.stats.cratesBroken += 1;
       s.hitStopTimer = 0.042;
       s.upgradeGlowTimer = 1.1;
 
-      if (crate.isOverdrive) {
-        s.overdriveLevel += 1;
-        s.damageMultiplier = 1 + s.overdriveLevel * OVERDRIVE_DAMAGE_BONUS;
-        const meta = getOverdriveMeta(s.overdriveLevel);
+      if (crate.rewardKind === 'weapon') {
+        this.nonWeaponPicksAtRank = 0;
+        if (crate.isOverdrive) {
+          s.weaponTier = MAX_WEAPON_TIER;
+          s.weaponRank = MAX_WEAPON_RANK;
+          s.overdriveLevel += 1;
+          const bonusDmg =
+            crate.overdriveVariant === 'blast' ? OVERDRIVE_DAMAGE_BONUS + 0.02 : OVERDRIVE_DAMAGE_BONUS - 0.04;
+          s.damageMultiplier = Number((s.damageMultiplier + bonusDmg).toFixed(3));
+          if (crate.overdriveVariant === 'pierce') {
+            s.bonusPierce += 1;
+          } else {
+            s.bonusSplashRadius = Math.min(1.4, s.bonusSplashRadius + 0.25);
+          }
+          s.events.push({
+            type: 'crate_break',
+            x: crate.x,
+            z: crate.z,
+            label: `进化：${crate.title}（${crate.subtitle}）！`,
+            color: crate.accentColor,
+          });
+        } else {
+          s.weaponTier = crate.targetTier;
+          s.weaponRank = Math.max(s.weaponRank + 1, WEAPONS[crate.targetTier].rank);
+          const newWeapon = this.getCurrentWeapon();
+          s.events.push({
+            type: 'crate_break',
+            x: crate.x,
+            z: crate.z,
+            label: `装备新武器：${newWeapon.name}（${newWeapon.shortDesc}）！`,
+            color: newWeapon.bulletColor,
+          });
+        }
+      } else if (crate.rewardKind === 'stat') {
+        this.nonWeaponPicksAtRank += 1;
+        if (crate.statKind === 'damage') {
+          s.damageMultiplier = Number((s.damageMultiplier + (crate.statAmount ?? 0.3)).toFixed(3));
+        } else if (crate.statKind === 'firerate') {
+          s.fireRateMultiplier = Number(
+            Math.min(2.6, s.fireRateMultiplier + (crate.statAmount ?? 0.22)).toFixed(3),
+          );
+        } else if (crate.statKind === 'pierce') {
+          s.bonusPierce += crate.statAmount ?? 1;
+          s.damageMultiplier = Number((s.damageMultiplier + 0.12).toFixed(3));
+        } else if (crate.statKind === 'squad') {
+          this.addSquad(crate.statAmount ?? 12);
+          s.damageMultiplier = Number((s.damageMultiplier + 0.1).toFixed(3));
+        }
         s.events.push({
           type: 'crate_break',
           x: crate.x,
           z: crate.z,
-          label: `进化：${meta.name}（伤害+${Math.round(OVERDRIVE_DAMAGE_BONUS * 100)}%）！`,
-          color: meta.color,
+          label: `强化生效：${crate.subtitle}！`,
+          color: crate.accentColor,
         });
-      } else {
-        s.weaponTier = crate.targetTier;
-        const newWeapon = this.getCurrentWeapon();
+      } else if (crate.rewardKind === 'heal') {
+        this.nonWeaponPicksAtRank += 1;
+        const healAmt = crate.healAmount ?? 4;
+        if (s.defenseHp >= s.maxDefenseHp) {
+          s.maxDefenseHp += 2;
+          s.defenseHp = s.maxDefenseHp;
+        } else {
+          const overflow = s.defenseHp + healAmt - s.maxDefenseHp;
+          if (overflow > 0) {
+            s.maxDefenseHp += Math.min(2, overflow);
+          }
+          s.defenseHp = Math.min(s.maxDefenseHp, s.defenseHp + healAmt);
+        }
+        // Repair shockwave knocks back nearby normal mobs for immediate breathing room
+        for (let i = 0; i < s.enemies.length; i++) {
+          const e = s.enemies[i];
+          if (e.kind === 'mob' && e.z > -12) {
+            e.z = Math.max(SPAWN_Z, e.z - 4.2);
+          }
+        }
         s.events.push({
-          type: 'crate_break',
+          type: 'heal',
           x: crate.x,
           z: crate.z,
-          label: `解锁 T${newWeapon.tier}：${newWeapon.name}！`,
-          color: newWeapon.bulletColor,
+          value: healAmt,
+          label: `防线修复：${s.defenseHp}/${s.maxDefenseHp} HP（冲击波击退怪潮）！`,
+          color: 0x22c55e,
         });
       }
 
-      s.crate = this.createCrateForNextTier(s.weaponTier, s.overdriveLevel, true);
+      // Dismiss the unchosen sibling crate visually
+      s.events.push({
+        type: 'crate_dismiss',
+        x: sibling.x,
+        z: sibling.z,
+        color: 0x94a3b8,
+      });
+
+      s.crates = this.createNextChoicePair(true);
     }
   }
 
