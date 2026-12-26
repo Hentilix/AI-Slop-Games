@@ -8,11 +8,16 @@
 - **快节奏与高爽感**：把广告里最上头的核心循环（满屏数值增长、火力倾泻、即时正反馈、极限博弈）做成真能玩、真好玩的小体量网页游戏。
 - **独立可玩，按需复用**：每款游戏放进 `games/` 下作为独立 Web 项目，先跑通具体作品，等积累到 2~3 款有明显重复模块时再抽取共享代码。
 
+## 在线试玩
+
+- 博客镜像（Cloudflare Pages，手机推荐）：https://hentilix.pages.dev/games/
+- GitHub Pages：https://hentilix.github.io/AI-Slop-Games/
+
 ## 游戏索引
 
-| # | 目录 | 名称 | 来源灵感 | 状态 |
-|---|---|---|---|---|
-| 01 | `games/01-three-lane-defense/` | 三栏守关（Three-Lane Defense） | `@mobcontrolgame` 广告视频（三栏增援/守怪/破箱升武器） | 可玩 v1（M1–M3 核心已完成） |
+| # | 目录 | 名称 | 来源灵感 | 状态 | 在线试玩 |
+|---|---|---|---|---|---|
+| 01 | `games/01-three-lane-defense/` | 三栏守关（Three-Lane Defense） | `@mobcontrolgame` 广告视频（三栏增援/守怪/破箱升武器） | 可玩 v1（M1–M3 核心已完成） | [直达](https://hentilix.pages.dev/games/01-three-lane-defense/) |
 
 ## 快速启动 Game #01
 
