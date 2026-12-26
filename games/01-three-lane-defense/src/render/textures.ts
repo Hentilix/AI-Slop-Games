@@ -357,3 +357,55 @@ export function drawEliteHpBar(
 
   texture.needsUpdate = true;
 }
+
+const gateTextureCache = new Map<number, THREE.CanvasTexture>();
+
+export function getMultiplierGateTexture(multiplier: 2 | 3): THREE.CanvasTexture {
+  const cached = gateTextureCache.get(multiplier);
+  if (cached) return cached;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 192;
+  const ctx = canvas.getContext('2d')!;
+
+  const isGold = multiplier === 3;
+  const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  if (isGold) {
+    grad.addColorStop(0, 'rgba(250, 204, 21, 0.72)');
+    grad.addColorStop(0.5, 'rgba(245, 158, 11, 0.44)');
+    grad.addColorStop(1, 'rgba(234, 88, 12, 0.76)');
+  } else {
+    grad.addColorStop(0, 'rgba(56, 189, 248, 0.72)');
+    grad.addColorStop(0.5, 'rgba(14, 165, 233, 0.42)');
+    grad.addColorStop(1, 'rgba(2, 132, 199, 0.76)');
+  }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Futuristic horizontal energy scanlines
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+  for (let y = 12; y < canvas.height; y += 16) {
+    ctx.fillRect(10, y, canvas.width - 20, 4);
+  }
+
+  // Luminous frame
+  ctx.strokeStyle = isGold ? '#fef08a' : '#bae6fd';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(6, 6, canvas.width - 12, canvas.height - 12);
+
+  // Huge glowing ×2 / ×3 emblem
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 108px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = isGold ? '#f59e0b' : '#0284c7';
+  ctx.shadowBlur = 18;
+  ctx.fillText(`×${multiplier}`, canvas.width / 2, canvas.height / 2 + 4);
+  ctx.shadowBlur = 0;
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  gateTextureCache.set(multiplier, tex);
+  return tex;
+}

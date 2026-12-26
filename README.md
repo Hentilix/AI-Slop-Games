@@ -17,7 +17,7 @@
 
 | # | 目录 | 名称 | 来源灵感 | 状态 | 在线试玩 |
 |---|---|---|---|---|---|
-| 01 | `games/01-three-lane-defense/` | 三栏守关（Three-Lane Defense） | `@mobcontrolgame` 广告视频（三栏增援/守怪/破箱升武器） | 可玩 v1（M1–M3 核心已完成） | [直达](https://hentilix.pages.dev/games/01-three-lane-defense/) |
+| 01 | `games/01-three-lane-defense/` | 三栏守关（Three-Lane Defense） | `@mobcontrolgame` 广告视频（三栏增援/守怪/倍增门/二选一破箱） | 可玩 M3（含倍增门双模式与全量抛光） | [直达](https://hentilix.pages.dev/games/01-three-lane-defense/) |
 
 ## 快速启动 Game #01
 

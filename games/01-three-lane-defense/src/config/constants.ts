@@ -44,8 +44,14 @@ export const BASE_PICKUP_HALF_WIDTH = 1.05;
 
 // Entity limits (aligned with InstancedMesh capacities)
 export const MAX_ENEMIES = 900;
-export const MAX_BULLETS = 320;
+export const MAX_BULLETS = 420;
 export const MAX_REINFORCEMENT_TILES = 48;
+export const MAX_MULTIPLIER_GATES = 4;
+
+// Center-lane x2 / x3 multiplier gates (Multiplier Gates mode)
+export const GATE_HALF_W = 1.05;
+export const GATE_MIN_X = CENTER_LANE_MIN_X + GATE_HALF_W + 0.12;
+export const GATE_MAX_X = CENTER_LANE_MAX_X - GATE_HALF_W - 0.12;
 
 // Left lane reinforcement conveyor (tightly packed train)
 export const REINFORCEMENT_TILE_DEPTH = 1.65;

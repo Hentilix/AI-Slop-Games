@@ -417,4 +417,207 @@ describe('Three-Lane Defense Simulation', () => {
     }
     expect(PLAYER_Z).toBeGreaterThan(DEFENSE_LINE_Z);
   });
+
+  test('multiplier gates mode splits bullets visually on x2/x3 traversal and never double-triggers a gate', () => {
+    const sim = new GameSimulation(505, 'gates');
+    sim.startGame('gates');
+    expect(sim.state.mode).toBe('gates');
+    expect(sim.state.multiplierGates.length).toBeGreaterThanOrEqual(1);
+
+    // Place a deterministic x3 gate directly ahead of player and a single bullet about to cross it
+    sim.state.enemies.length = 0;
+    sim.state.bullets.length = 0;
+    sim.state.fireCooldown = 10; // Pause auto-fire to isolate exact bullet math
+    sim.state.multiplierGates = [
+      {
+        id: 9001,
+        x: 0,
+        z: -4.0,
+        halfW: 1.05,
+        multiplier: 3,
+        vx: 0,
+        minX: -1.5,
+        maxX: 1.0,
+        pulseTimer: 0,
+        remainingTime: 10,
+        maxTime: 10,
+        triggersCount: 0,
+      },
+    ];
+    sim.state.bullets.push({
+      id: 5001,
+      x: 0,
+      z: -3.7,
+      vx: 0,
+      vz: -40,
+      damage: 10,
+      pierceLeft: 1,
+      hitIds: [],
+      explosionRadius: 0,
+      splashFactor: 0,
+      knockback: 0,
+      color: 0x38bdf8,
+      length: 0.8,
+      radius: 0.14,
+      fromGold: false,
+      passedGateIds: [],
+      amplifiedMult: 1,
+    });
+
+    // Step across the gate
+    sim.step(SIM_DT);
+    expect(sim.state.bullets.length).toBe(3);
+    expect(sim.state.multiplierGates[0].triggersCount).toBe(1);
+    const totalDmg = sim.state.bullets.reduce((acc, b) => acc + b.damage, 0);
+    expect(totalDmg).toBeCloseTo(30, 5);
+    expect(sim.state.bullets.every((b) => b.amplifiedMult === 3)).toBe(true);
+
+    // Step several more frames — gate must NOT re-trigger on the already-split bullets
+    for (let i = 0; i < 4; i++) sim.step(SIM_DT);
+    expect(sim.state.bullets.length).toBe(3);
+    expect(sim.state.multiplierGates[0].triggersCount).toBe(1);
+  });
+
+  test('chained dual gates (x2 -> x3) consolidate losslessly into x6 super-beams without bullet explosion', () => {
+    const sim = new GameSimulation(606, 'gates');
+    sim.startGame('gates');
+    sim.state.enemies.length = 0;
+    sim.state.bullets.length = 0;
+    sim.state.fireCooldown = 10;
+    sim.state.multiplierGates = [
+      {
+        id: 9101,
+        x: 0,
+        z: -4.0,
+        halfW: 1.5,
+        multiplier: 2,
+        vx: 0,
+        minX: -1.5,
+        maxX: 1.0,
+        pulseTimer: 0,
+        remainingTime: 10,
+        maxTime: 10,
+        triggersCount: 0,
+      },
+      {
+        id: 9102,
+        x: 0,
+        z: -5.4,
+        halfW: 1.8,
+        multiplier: 3,
+        vx: 0,
+        minX: -1.5,
+        maxX: 1.0,
+        pulseTimer: 0,
+        remainingTime: 10,
+        maxTime: 10,
+        triggersCount: 0,
+      },
+    ];
+    sim.state.bullets.push({
+      id: 6001,
+      x: 0,
+      z: -3.7,
+      vx: 0,
+      vz: -40,
+      damage: 10,
+      pierceLeft: 1,
+      hitIds: [],
+      explosionRadius: 0,
+      splashFactor: 0,
+      knockback: 0,
+      color: 0x38bdf8,
+      length: 0.8,
+      radius: 0.14,
+      fromGold: false,
+      passedGateIds: [],
+      amplifiedMult: 1,
+    });
+
+    // Traverse both gates
+    for (let i = 0; i < 6; i++) sim.step(SIM_DT);
+
+    // First gate splits 1->2 bullets (10 dmg each), second gate consolidates each x3 -> 2 bullets (30 dmg each = 60 total)
+    expect(sim.state.bullets.length).toBe(2);
+    const totalDmg = sim.state.bullets.reduce((acc, b) => acc + b.damage, 0);
+    expect(totalDmg).toBeCloseTo(60, 5);
+    expect(sim.state.bullets.every((b) => b.amplifiedMult === 6)).toBe(true);
+  });
+
+  test('pause freezes simulation state completely and kill streak tracks & decays cleanly', () => {
+    const sim = new GameSimulation(707);
+    sim.startGame();
+    stepSeconds(sim, 0.5);
+
+    const snapTime = sim.state.stats.elapsedTime;
+    const snapEnemies = sim.state.enemies.length;
+    expect(sim.togglePause()).toBe(true);
+    stepSeconds(sim, 1.0);
+    expect(sim.state.stats.elapsedTime).toBe(snapTime);
+    expect(sim.state.enemies.length).toBe(snapEnemies);
+
+    expect(sim.togglePause()).toBe(false);
+    stepSeconds(sim, 0.2);
+    expect(sim.state.stats.elapsedTime).toBeGreaterThan(snapTime);
+
+    // Spawn 35 weak mobs right ahead of squad and verify 30-kill streak milestone triggers
+    sim.state.weaponTier = 5;
+    sim.debugAddSquad(20);
+    sim.setTargetX(0);
+    for (let i = 0; i < 35; i++) {
+      sim.state.enemies.push({
+        id: 20000 + i,
+        kind: 'mob',
+        x: ((i % 7) - 3) * 0.45,
+        z: -2 - Math.floor(i / 7) * 0.8,
+        radius: 0.32,
+        hp: 1,
+        maxHp: 1,
+        speed: 1,
+        hitFlash: 0,
+        wobblePhase: 0,
+      });
+    }
+    stepSeconds(sim, 1.5);
+    expect(sim.state.stats.bestStreak).toBeGreaterThanOrEqual(30);
+  });
+
+  test('stress test: 500+ dense mobs + Gatling + dual multiplier gates stay bounded and fast', () => {
+    const sim = new GameSimulation(808, 'gates');
+    sim.startGame('gates');
+    sim.state.wave = 10;
+    sim.state.weaponTier = 5; // Gatling
+    sim.debugAddSquad(99); // 100 soldiers
+    sim.setTargetX(-0.3);
+
+    // Seed 520 mobs directly in center lane
+    for (let i = 0; i < 520; i++) {
+      sim.state.enemies.push({
+        id: 50000 + i,
+        kind: 'mob',
+        x: -2.2 + ((i * 37) % 100) * 0.038,
+        z: -36 + (i / 520) * 28,
+        radius: 0.32,
+        hp: 8000,
+        maxHp: 8000,
+        speed: 0.8,
+        hitFlash: 0,
+        wobblePhase: i * 0.1,
+      });
+    }
+
+    const t0 = performance.now();
+    let maxBulletsSeen = 0;
+    for (let i = 0; i < 300; i++) {
+      sim.step(SIM_DT);
+      if (sim.state.bullets.length > maxBulletsSeen) {
+        maxBulletsSeen = sim.state.bullets.length;
+      }
+    }
+    const elapsedMs = performance.now() - t0;
+
+    expect(maxBulletsSeen).toBeLessThanOrEqual(MAX_BULLETS);
+    // 300 ticks (5 full seconds of 60Hz mayhem) must complete well under 1000ms on CPU
+    expect(elapsedMs).toBeLessThan(1000);
+  });
 });

@@ -2,6 +2,8 @@ import type { CratePreviewKind } from '../config/weapons';
 
 export type GamePhase = 'title' | 'playing' | 'victory' | 'gameover';
 
+export type GameMode = 'classic' | 'gates';
+
 export type EnemyKind = 'mob' | 'elite' | 'boss';
 
 export type CrateRewardKind = 'weapon' | 'stat' | 'heal';
@@ -45,6 +47,23 @@ export interface Bullet {
   length: number;
   radius: number;
   fromGold: boolean;
+  passedGateIds: number[];
+  amplifiedMult: number;
+}
+
+export interface MultiplierGate {
+  id: number;
+  x: number;
+  z: number;
+  halfW: number;
+  multiplier: 2 | 3;
+  vx: number;
+  minX: number;
+  maxX: number;
+  pulseTimer: number;
+  remainingTime: number;
+  maxTime: number;
+  triggersCount: number;
 }
 
 export interface ReinforcementTile {
@@ -108,6 +127,8 @@ export interface SimEvent {
     | 'breach'
     | 'elite_spawn'
     | 'elite_wipe'
+    | 'gate_multiply'
+    | 'kill_streak'
     | 'victory';
   x: number;
   z: number;
@@ -123,11 +144,15 @@ export interface SimStats {
   eliteKills: number;
   peakSquad: number;
   cratesBroken: number;
+  gatesTriggered: number;
+  bestStreak: number;
   elapsedTime: number;
 }
 
 export interface SimState {
   phase: GamePhase;
+  mode: GameMode;
+  paused: boolean;
   endlessMode: boolean;
   wave: number;
   waveElapsed: number;
@@ -158,6 +183,8 @@ export interface SimState {
   fireCooldown: number;
   pickupCombo: number;
   pickupComboTimer: number;
+  killStreak: number;
+  killStreakTimer: number;
   hitStopTimer: number;
 
   enemies: Enemy[];
@@ -166,6 +193,7 @@ export interface SimState {
   leftBlocker: LeftLaneBlocker;
   crates: [WeaponCrate, WeaponCrate];
   activeCrateSlot: -1 | 0 | 1;
+  multiplierGates: MultiplierGate[];
 
   conveyorOffset: number;
   stats: SimStats;

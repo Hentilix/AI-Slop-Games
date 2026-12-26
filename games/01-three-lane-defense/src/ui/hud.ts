@@ -1,6 +1,6 @@
 import { getOverdriveMeta, WEAPONS } from '../config/weapons';
-import { TOTAL_CAMPAIGN_WAVES } from '../config/waves';
-import type { SimState } from '../sim/types';
+import { getWaveDef, TOTAL_CAMPAIGN_WAVES } from '../config/waves';
+import type { GameMode, SimState } from '../sim/types';
 
 interface FloatingItem {
   el: HTMLDivElement;
@@ -11,9 +11,21 @@ interface FloatingItem {
   maxAge: number;
 }
 
+interface ModeRecord {
+  bestWave: number;
+  bestKills: number;
+  bestStreak: number;
+  cleared: boolean;
+}
+
+const STORAGE_KEY = 'three-lane-defense-records-v1';
+
 export interface HudCallbacks {
-  onStartOrRestart: () => void;
+  onStartOrRestart: (mode: GameMode) => void;
   onEnterEndless: () => void;
+  onSelectMode: (mode: GameMode) => void;
+  onTogglePause: () => void;
+  onReturnToMenu: () => void;
   onToggleMute: () => boolean;
   onDebugSkipWave: () => void;
   onDebugAddSquad: () => void;
@@ -22,34 +34,68 @@ export interface HudCallbacks {
 export class GameHud {
   private hudEl = document.getElementById('hud')!;
   private waveEl = document.getElementById('hud-wave')!;
+  private waveProgressEl = document.getElementById('hud-wave-progress')!;
   private squadEl = document.getElementById('hud-squad')!;
   private hpFillEl = document.getElementById('hud-hp-fill')!;
   private hpTextEl = document.getElementById('hud-hp-text')!;
   private weaponTierEl = document.getElementById('hud-weapon-tier')!;
   private weaponNameEl = document.getElementById('hud-weapon-name')!;
   private overdriveEl = document.getElementById('hud-overdrive')!;
+  private streakEl = document.getElementById('hud-streak')!;
+  private centerHintEl = document.getElementById('hud-center-hint')!;
+  private dangerVignetteEl = document.getElementById('danger-vignette')!;
   private eliteBannerEl = document.getElementById('elite-banner')!;
   private upgradeToastEl = document.getElementById('upgrade-toast')!;
   private floatingLayer = document.getElementById('floating-layer')!;
   private debugPanel = document.getElementById('debug-panel')!;
+  private pauseBtn = document.getElementById('btn-pause') as HTMLButtonElement;
   private muteBtn = document.getElementById('btn-mute') as HTMLButtonElement;
+
+  private pauseOverlayEl = document.getElementById('pause-overlay')!;
+  private resumeBtn = document.getElementById('btn-resume') as HTMLButtonElement;
+  private pauseRestartBtn = document.getElementById('btn-pause-restart') as HTMLButtonElement;
+  private pauseMenuBtn = document.getElementById('btn-pause-menu') as HTMLButtonElement;
 
   private overlayEl = document.getElementById('overlay')!;
   private overlayTitleEl = document.getElementById('overlay-title')!;
   private overlayDescEl = document.getElementById('overlay-desc')!;
+  private modeSelectorEl = document.getElementById('mode-selector')!;
+  private bestRecordBarEl = document.getElementById('best-record-bar')!;
+  private newRecordBadgeEl = document.getElementById('new-record-badge')!;
   private overlayStatsEl = document.getElementById('overlay-stats')!;
   private primaryBtn = document.getElementById('btn-primary') as HTMLButtonElement;
   private secondaryBtn = document.getElementById('btn-secondary') as HTMLButtonElement;
+  private backMenuBtn = document.getElementById('btn-back-menu') as HTMLButtonElement;
+  private modeButtons: HTMLButtonElement[];
 
   private toastTimer = 0;
   private lastPhase = '';
+  private lastPaused = false;
+  private selectedMode: GameMode = 'classic';
+  private records: Record<GameMode, ModeRecord>;
   private floats: FloatingItem[] = [];
   private debugEnabled: boolean;
   private debugTextEl: HTMLDivElement | null = null;
 
   constructor(callbacks: HudCallbacks) {
-    this.primaryBtn.addEventListener('click', () => callbacks.onStartOrRestart());
+    this.records = this.loadRecords();
+    this.modeButtons = Array.from(this.modeSelectorEl.querySelectorAll<HTMLButtonElement>('.mode-card'));
+
+    for (const btn of this.modeButtons) {
+      btn.addEventListener('click', () => {
+        const mode = (btn.dataset.mode === 'gates' ? 'gates' : 'classic') as GameMode;
+        this.setSelectedMode(mode);
+        callbacks.onSelectMode(mode);
+      });
+    }
+
+    this.primaryBtn.addEventListener('click', () => callbacks.onStartOrRestart(this.selectedMode));
     this.secondaryBtn.addEventListener('click', () => callbacks.onEnterEndless());
+    this.backMenuBtn.addEventListener('click', () => callbacks.onReturnToMenu());
+    this.pauseBtn.addEventListener('click', () => callbacks.onTogglePause());
+    this.resumeBtn.addEventListener('click', () => callbacks.onTogglePause());
+    this.pauseRestartBtn.addEventListener('click', () => callbacks.onStartOrRestart(this.selectedMode));
+    this.pauseMenuBtn.addEventListener('click', () => callbacks.onReturnToMenu());
     this.muteBtn.addEventListener('click', () => {
       const muted = callbacks.onToggleMute();
       this.muteBtn.textContent = muted ? '🔇' : '🔊';
@@ -70,6 +116,16 @@ export class GameHud {
       this.debugPanel.appendChild(skipBtn);
       this.debugPanel.appendChild(addBtn);
     }
+
+    this.renderBestRecordBar();
+  }
+
+  public setSelectedMode(mode: GameMode): void {
+    this.selectedMode = mode;
+    for (const btn of this.modeButtons) {
+      btn.classList.toggle('active', btn.dataset.mode === mode);
+    }
+    this.renderBestRecordBar();
   }
 
   public showUpgradeToast(text: string): void {
@@ -106,11 +162,18 @@ export class GameHud {
       f.el.style.opacity = `${alpha.toFixed(2)}`;
     }
 
-    if (this.toastTimer > 0) {
+    if (this.toastTimer > 0 && !state.paused) {
       this.toastTimer = Math.max(0, this.toastTimer - dt);
       if (this.toastTimer === 0) {
         this.upgradeToastEl.classList.add('hidden');
       }
+    }
+
+    // Pause overlay sync
+    if (state.paused !== this.lastPaused) {
+      this.lastPaused = state.paused;
+      this.pauseOverlayEl.classList.toggle('hidden', !state.paused);
+      this.pauseBtn.textContent = state.paused ? '▶' : '⏸';
     }
 
     // Phase transitions
@@ -119,6 +182,13 @@ export class GameHud {
       this.syncOverlay(state);
     }
 
+    // Danger red screen vignette
+    const vignetteOpacity =
+      state.phase === 'playing' && !state.paused
+        ? Math.min(0.85, Math.max(state.breachFlashTimer * 2.1, state.defenseAlertTimer * 0.55))
+        : 0;
+    this.dangerVignetteEl.style.opacity = vignetteOpacity.toFixed(2);
+
     if (state.phase === 'title') return;
 
     this.hudEl.classList.remove('hidden');
@@ -126,6 +196,13 @@ export class GameHud {
       ? `∞ ${state.wave}`
       : `${state.wave} / ${TOTAL_CAMPAIGN_WAVES}`;
     this.squadEl.textContent = `${state.squadCount}`;
+    this.centerHintEl.textContent = state.mode === 'gates' ? '⚡ 穿门倍增清怪' : '中路清怪';
+
+    const def = getWaveDef(state.wave);
+    const totalToSpawn = Math.max(1, def.mobCount + def.eliteCount);
+    const spawned = state.waveMobsSpawned + state.waveElitesSpawned;
+    const progressPct = Math.min(100, (spawned / totalToSpawn) * 100);
+    this.waveProgressEl.style.width = `${progressPct.toFixed(1)}%`;
 
     const hpPct = Math.max(0, Math.min(100, (state.defenseHp / state.maxDefenseHp) * 100));
     this.hpFillEl.style.width = `${hpPct}%`;
@@ -153,6 +230,13 @@ export class GameHud {
       this.overdriveEl.classList.add('hidden');
     }
 
+    if (state.killStreak >= 10) {
+      this.streakEl.textContent = `🔥 ${state.killStreak} 连杀`;
+      this.streakEl.classList.remove('hidden');
+    } else {
+      this.streakEl.classList.add('hidden');
+    }
+
     if (state.waveBannerTimer > 0 || state.defenseAlertTimer > 0.25) {
       this.eliteBannerEl.classList.remove('hidden');
       this.eliteBannerEl.textContent =
@@ -163,8 +247,8 @@ export class GameHud {
 
     if (this.debugEnabled && this.debugTextEl) {
       this.debugTextEl.innerHTML =
-        `FPS: ${fps.toFixed(0)} | DC: ${drawCalls}<br>` +
-        `Mobs: ${state.enemies.length} | Bullets: ${state.bullets.length} | Slots: ${state.squadSlots.length}`;
+        `FPS: ${fps.toFixed(0)} | DC: ${drawCalls} | Mode: ${state.mode}<br>` +
+        `Mobs: ${state.enemies.length} | Bullets: ${state.bullets.length} | Gates: ${state.multiplierGates.length}`;
     }
   }
 
@@ -176,28 +260,47 @@ export class GameHud {
     }
 
     this.overlayEl.classList.remove('hidden');
+    this.pauseOverlayEl.classList.add('hidden');
 
     if (state.phase === 'title') {
       this.hudEl.classList.add('hidden');
+      this.setSelectedMode(state.mode);
+      this.modeSelectorEl.classList.remove('hidden');
+      this.newRecordBadgeEl.classList.add('hidden');
+      this.backMenuBtn.classList.add('hidden');
       this.overlayTitleEl.textContent = '三栏守关';
       this.overlayDescEl.innerHTML =
         '把推特假广告做成真游戏。<br />' +
-        '<strong>左栏</strong>连吃 <code>+1</code> 堆人海，<strong>中栏</strong>迎击怪潮与精英，<strong>右栏二选一</strong>（武器 / 数值强化 / 防线维修）打爆哪个拿哪个！';
+        '<strong>左栏</strong>连吃 <code>+1</code> 堆人海，<strong>中栏</strong>清怪/穿倍增门，<strong>右栏二选一</strong>打爆即生效！';
       this.overlayStatsEl.classList.add('hidden');
       this.primaryBtn.textContent = '开始守关';
       this.secondaryBtn.classList.add('hidden');
+      this.renderBestRecordBar();
       return;
     }
+
+    this.modeSelectorEl.classList.add('hidden');
+    this.bestRecordBarEl.classList.add('hidden');
+    this.backMenuBtn.classList.remove('hidden');
+
+    const isNewRecord = this.recordRun(state);
+    this.newRecordBadgeEl.classList.toggle('hidden', !isNewRecord);
 
     const weapon = WEAPONS[state.weaponTier];
     const displayWeaponName =
       state.overdriveLevel > 0 ? getOverdriveMeta(state.overdriveLevel).name : weapon.name;
+    const extraStatHtml =
+      state.mode === 'gates'
+        ? `<div class="stat-item"><span class="k">穿门倍增</span><span class="v">${state.stats.gatesTriggered}</span></div>`
+        : `<div class="stat-item"><span class="k">最高连杀</span><span class="v">${state.stats.bestStreak}</span></div>`;
+
     this.overlayStatsEl.classList.remove('hidden');
     this.overlayStatsEl.innerHTML = `
       <div class="stat-item"><span class="k">到达波次</span><span class="v">Wave ${state.wave}</span></div>
       <div class="stat-item"><span class="k">击杀总数</span><span class="v">${state.stats.kills}</span></div>
       <div class="stat-item"><span class="k">峰值兵力</span><span class="v">${state.stats.peakSquad}</span></div>
-      <div class="stat-item"><span class="k">最高武器</span><span class="v">${displayWeaponName}</span></div>
+      ${extraStatHtml}
+      <div class="stat-item" style="grid-column: span 2"><span class="k">最高武器（${state.mode === 'gates' ? '倍增门模式' : '经典模式'}）</span><span class="v">${displayWeaponName}</span></div>
     `;
 
     if (state.phase === 'victory') {
@@ -211,9 +314,69 @@ export class GameHud {
       this.overlayDescEl.textContent =
         state.stats.cratesBroken === 0
           ? '提示：先去左栏接几个 +1，再去右栏把第一个武器箱打爆提火力！'
-          : '精英怪血厚且碰线即团灭，逼近时别贪武器箱，优先回中路集火！';
+          : state.mode === 'gates'
+            ? '提示：中路移动瞄准 ×2 / ×3 能量门打穿，双门对齐可触发 ×6 超级弹幕！'
+            : '精英怪血厚且碰线即团灭，逼近时别贪武器箱，优先回中路集火！';
       this.primaryBtn.textContent = '再战一局';
       this.secondaryBtn.classList.add('hidden');
     }
+  }
+
+  private renderBestRecordBar(): void {
+    const rec = this.records[this.selectedMode];
+    if (!rec || (rec.bestWave === 0 && rec.bestKills === 0)) {
+      this.bestRecordBarEl.classList.add('hidden');
+      return;
+    }
+    const modeName = this.selectedMode === 'gates' ? '倍增门' : '经典';
+    const clearTag = rec.cleared ? ' · 🏅已通关' : '';
+    this.bestRecordBarEl.textContent = `🏆 ${modeName}最佳：Wave ${rec.bestWave} · ${rec.bestKills} 杀 · ${rec.bestStreak} 连杀${clearTag}`;
+    this.bestRecordBarEl.classList.remove('hidden');
+  }
+
+  private loadRecords(): Record<GameMode, ModeRecord> {
+    const fallback: Record<GameMode, ModeRecord> = {
+      classic: { bestWave: 0, bestKills: 0, bestStreak: 0, cleared: false },
+      gates: { bestWave: 0, bestKills: 0, bestStreak: 0, cleared: false },
+    };
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw) as Partial<Record<GameMode, Partial<ModeRecord>>>;
+      return {
+        classic: { ...fallback.classic, ...parsed.classic },
+        gates: { ...fallback.gates, ...parsed.gates },
+      };
+    } catch {
+      return fallback;
+    }
+  }
+
+  private recordRun(state: SimState): boolean {
+    const rec = this.records[state.mode];
+    let improved = false;
+    if (state.wave > rec.bestWave) {
+      rec.bestWave = state.wave;
+      improved = true;
+    }
+    if (state.stats.kills > rec.bestKills) {
+      rec.bestKills = state.stats.kills;
+      improved = true;
+    }
+    if (state.stats.bestStreak > rec.bestStreak) {
+      rec.bestStreak = state.stats.bestStreak;
+    }
+    if (state.phase === 'victory' && !rec.cleared) {
+      rec.cleared = true;
+      improved = true;
+    }
+    if (improved) {
+      try {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.records));
+      } catch {
+        // Ignore private browsing storage restrictions
+      }
+    }
+    return improved;
   }
 }

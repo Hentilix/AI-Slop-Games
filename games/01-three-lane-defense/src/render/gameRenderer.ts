@@ -11,6 +11,7 @@ import {
   LEFT_LANE_MIN_X,
   MAX_BULLETS,
   MAX_ENEMIES,
+  MAX_MULTIPLIER_GATES,
   MAX_REINFORCEMENT_TILES,
   MAX_VISUAL_SQUAD_UNITS,
   REINFORCEMENT_TILE_DEPTH,
@@ -33,6 +34,7 @@ import {
   drawBlockerFace,
   drawCrateFace,
   drawEliteHpBar,
+  getMultiplierGateTexture,
   getReinforcementTileTexture,
   type DynamicLabelCanvas,
 } from './textures';
@@ -83,6 +85,17 @@ interface CrateVisual {
   lastFaceKey: string;
 }
 
+interface GateVisual {
+  group: THREE.Group;
+  curtainMesh: THREE.Mesh;
+  curtainMat: THREE.MeshBasicMaterial;
+  pillarMat: THREE.MeshStandardMaterial;
+  leftPillar: THREE.Mesh;
+  rightPillar: THREE.Mesh;
+  topBar: THREE.Mesh;
+  lastMult: 2 | 3;
+}
+
 const MAX_PARTICLES = 240;
 const MAX_RINGS = 12;
 const MAX_ELITES_POOL = 8;
@@ -101,6 +114,7 @@ export class GameRenderer {
   // Instanced pools
   private squadBodyInst: THREE.InstancedMesh;
   private squadBarrelInst: THREE.InstancedMesh;
+  private muzzleInst: THREE.InstancedMesh;
   private mobInst: THREE.InstancedMesh;
   private bulletInst: THREE.InstancedMesh;
   private particleInst: THREE.InstancedMesh;
@@ -110,6 +124,9 @@ export class GameRenderer {
   private blockerGroup: THREE.Group;
   private blockerFaceCanvas: DynamicLabelCanvas;
   private blockerLastHp = -1;
+
+  // Center lane multiplier gates pool
+  private gatePool: GateVisual[] = [];
 
   // Right lane two-choice crates + rotating 3D previews
   private crateVisuals: [CrateVisual, CrateVisual];
@@ -186,6 +203,20 @@ export class GameRenderer {
     this.squadBarrelInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.squadBarrelInst.setColorAt(0, new THREE.Color(0x0f172a));
     this.scene.add(this.squadBarrelInst);
+
+    // 1b. Muzzle Flash InstancedMesh (punchy 1-draw-call firing flashes)
+    const muzzleGeo = new THREE.OctahedronGeometry(0.2, 0);
+    const muzzleMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    this.muzzleInst = new THREE.InstancedMesh(muzzleGeo, muzzleMat, MAX_VISUAL_SQUAD_UNITS);
+    this.muzzleInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.muzzleInst.setColorAt(0, new THREE.Color(0xfef08a));
+    this.muzzleInst.count = 0;
+    this.scene.add(this.muzzleInst);
 
     // 2. Normal Mobs InstancedMesh (disable shadow casting on 400+ mobs for smooth mobile 60 FPS)
     const mobGeo = new THREE.CapsuleGeometry(0.27, 0.36, 4, 8);
@@ -290,6 +321,14 @@ export class GameRenderer {
       this.elitePool.push(ev);
     }
 
+    // 10. Center-lane x2 / x3 Multiplier Gates pool
+    for (let i = 0; i < MAX_MULTIPLIER_GATES; i++) {
+      const gv = this.buildGateVisual();
+      gv.group.visible = false;
+      this.scene.add(gv.group);
+      this.gatePool.push(gv);
+    }
+
     this.resize();
   }
 
@@ -373,6 +412,11 @@ export class GameRenderer {
       } else if (ev.type === 'breach') {
         this.spawnBurst(ev.x, 0.6, ev.z, 10, 0xef4444, 6.5);
         this.shakeIntensity = Math.max(this.shakeIntensity, 0.35);
+      } else if (ev.type === 'gate_multiply') {
+        this.spawnBurst(ev.x, 0.72, ev.z, (ev.value ?? 2) >= 4 ? 7 : 3, ev.color ?? 0x38bdf8, 5.2);
+        if ((ev.value ?? 2) >= 4) {
+          this.spawnRing(ev.x, ev.z, 2.2, 0xfef08a, 0.28);
+        }
       } else if (ev.type === 'elite_wipe') {
         this.spawnBurst(ev.x, 1.2, ev.z, 36, 0xef4444, 12);
         this.spawnRing(ev.x, ev.z, 5.5, 0xef4444, 0.6);
@@ -411,6 +455,7 @@ export class GameRenderer {
     this.syncEnemies(state);
     this.syncBullets(state);
     this.syncLeftLane(state);
+    this.syncMultiplierGates(state);
     this.syncRightCrate(state);
     this.updateParticles(dt);
     this.updateRings(dt);
@@ -707,12 +752,55 @@ export class GameRenderer {
     };
   }
 
+  private buildGateVisual(): GateVisual {
+    const group = new THREE.Group();
+
+    const pillarMat = new THREE.MeshStandardMaterial({
+      color: 0x0ea5e9,
+      emissive: 0x0369a1,
+      emissiveIntensity: 0.75,
+      roughness: 0.25,
+      metalness: 0.55,
+    });
+    const pillarGeo = new THREE.BoxGeometry(0.22, 1.95, 0.3);
+    const leftPillar = new THREE.Mesh(pillarGeo, pillarMat);
+    leftPillar.position.set(-1.05, 0.98, 0);
+    const rightPillar = new THREE.Mesh(pillarGeo, pillarMat);
+    rightPillar.position.set(1.05, 0.98, 0);
+
+    const topBar = new THREE.Mesh(new THREE.BoxGeometry(2.34, 0.2, 0.28), pillarMat);
+    topBar.position.set(0, 1.96, 0);
+
+    const curtainMat = new THREE.MeshBasicMaterial({
+      map: getMultiplierGateTexture(2),
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const curtainMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 1.65), curtainMat);
+    curtainMesh.position.set(0, 0.96, 0);
+
+    group.add(leftPillar, rightPillar, topBar, curtainMesh);
+    return {
+      group,
+      curtainMesh,
+      curtainMat,
+      pillarMat,
+      leftPillar,
+      rightPillar,
+      topBar,
+      lastMult: 2,
+    };
+  }
+
   private syncSquad(state: SimState): void {
     const slots = state.squadSlots;
     const glow = state.upgradeGlowTimer > 0 ? Math.sin(this.elapsedRender * 28) * 0.5 + 0.5 : 0;
 
     this.squadBodyInst.count = slots.length;
     this.squadBarrelInst.count = slots.length;
+    let muzzleCount = 0;
 
     for (let i = 0; i < slots.length; i++) {
       const slot = slots[i];
@@ -738,7 +826,8 @@ export class GameRenderer {
       // Barrel evolves in size & accent color with weapon tier + overdrive level
       const tierGrowth = Math.min(1.65, 1 + state.weaponTier * 0.065 + state.overdriveLevel * 0.05);
       const barrelLen = Math.min(1.85, 1 + state.weaponTier * 0.09 + state.overdriveLevel * 0.06);
-      this.dummy.position.set(slot.x, 0.44 * scale, slot.z - 0.34 * scale * barrelLen * 0.8 + recoilZ);
+      const barrelZ = slot.z - 0.34 * scale * barrelLen * 0.8 + recoilZ;
+      this.dummy.position.set(slot.x, 0.44 * scale, barrelZ);
       this.dummy.rotation.set(0, 0, state.playerTilt);
       this.dummy.scale.set(scale * tierGrowth * 0.9, scale * tierGrowth * 0.9, scale * barrelLen);
       this.dummy.updateMatrix();
@@ -752,12 +841,29 @@ export class GameRenderer {
         this.tmpColor.setHex(0x1e293b);
       }
       this.squadBarrelInst.setColorAt(i, this.tmpColor);
+
+      // Crisp muzzle flash right at barrel tip on fresh shot recoil
+      if (slot.recoil > 0.72 && state.phase === 'playing' && !state.paused) {
+        const flashIntensity = (slot.recoil - 0.72) / 0.28;
+        const flashScale = (0.55 + flashIntensity * 0.9) * scale;
+        this.dummy.position.set(slot.x, 0.46 * scale, barrelZ - 0.38 * scale * barrelLen);
+        this.dummy.rotation.set(this.elapsedRender * 25 + i, this.elapsedRender * 19, 0);
+        this.dummy.scale.set(flashScale, flashScale, flashScale * 1.45);
+        this.dummy.updateMatrix();
+        this.muzzleInst.setMatrixAt(muzzleCount, this.dummy.matrix);
+        this.tmpColor.setHex(state.weaponTier >= 3 ? WEAPONS[state.weaponTier].bulletColor : 0xfef08a);
+        this.muzzleInst.setColorAt(muzzleCount, this.tmpColor);
+        muzzleCount++;
+      }
     }
 
     this.squadBodyInst.instanceMatrix.needsUpdate = true;
     if (this.squadBodyInst.instanceColor) this.squadBodyInst.instanceColor.needsUpdate = true;
     this.squadBarrelInst.instanceMatrix.needsUpdate = true;
     if (this.squadBarrelInst.instanceColor) this.squadBarrelInst.instanceColor.needsUpdate = true;
+    this.muzzleInst.count = muzzleCount;
+    this.muzzleInst.instanceMatrix.needsUpdate = true;
+    if (this.muzzleInst.instanceColor) this.muzzleInst.instanceColor.needsUpdate = true;
   }
 
   private syncEnemies(state: SimState): void {
@@ -817,8 +923,15 @@ export class GameRenderer {
         vis.bodyMat.color.setHex(0xffffff);
         vis.bodyMat.emissive.setHex(0x666666);
       } else {
+        const hpRatio = e.hp / Math.max(1, e.maxHp);
         vis.bodyMat.color.setHex(isBoss ? 0xf97316 : 0xfacc15);
-        vis.bodyMat.emissive.setHex(0x000000);
+        if (hpRatio <= 0.35) {
+          // Low-HP enrage crimson pulse
+          const rage = 0.25 + 0.55 * (Math.sin(this.elapsedRender * 16) * 0.5 + 0.5);
+          vis.bodyMat.emissive.setRGB(rage, rage * 0.14, 0.04);
+        } else {
+          vis.bodyMat.emissive.setHex(0x000000);
+        }
       }
 
       const hpInt = Math.ceil(e.hp);
@@ -882,6 +995,45 @@ export class GameRenderer {
       }
     } else {
       this.blockerLastHp = -1;
+    }
+  }
+
+  private syncMultiplierGates(state: SimState): void {
+    const gates = state.multiplierGates;
+    for (let i = 0; i < this.gatePool.length; i++) {
+      const vis = this.gatePool[i];
+      const gate = gates[i];
+      if (!gate) {
+        vis.group.visible = false;
+        continue;
+      }
+      vis.group.visible = true;
+
+      if (vis.lastMult !== gate.multiplier) {
+        vis.lastMult = gate.multiplier;
+        vis.curtainMat.map = getMultiplierGateTexture(gate.multiplier);
+        vis.curtainMat.needsUpdate = true;
+      }
+
+      const isGold = gate.multiplier === 3;
+      const pulse = gate.pulseTimer > 0 ? gate.pulseTimer / 0.22 : 0;
+      // Gentle blink warning in final 1.6s before gate rotates out
+      const expiringBlink =
+        gate.remainingTime < 1.6 ? 0.55 + 0.45 * Math.sin(this.elapsedRender * 22) : 1.0;
+      const spawnAge = gate.maxTime - gate.remainingTime;
+      const popScale = spawnAge < 0.22 ? 0.45 + (spawnAge / 0.22) * 0.55 : 1.0;
+
+      vis.group.position.set(gate.x, 0, gate.z);
+      vis.group.scale.set(
+        (gate.halfW / 1.05) * (1 + pulse * 0.06) * popScale,
+        (1 + pulse * 0.08) * popScale,
+        1,
+      );
+
+      vis.pillarMat.color.setHex(pulse > 0.25 ? 0xffffff : isGold ? 0xf59e0b : 0x0ea5e9);
+      vis.pillarMat.emissive.setHex(isGold ? 0xd97706 : 0x0284c7);
+      vis.pillarMat.emissiveIntensity = 0.7 + pulse * 1.4;
+      vis.curtainMat.opacity = Math.min(1, (0.82 + pulse * 0.18) * expiringBlink);
     }
   }
 

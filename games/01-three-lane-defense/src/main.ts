@@ -1,8 +1,8 @@
 import { SoundSynth } from './audio/synth';
-import { PLAYER_KEY_SPEED, SIM_DT } from './config/constants';
+import { PLAYER_KEY_SPEED, PLAYER_MAX_X, PLAYER_MIN_X, SIM_DT } from './config/constants';
 import { GameRenderer } from './render/gameRenderer';
 import { GameSimulation } from './sim/simulation';
-import type { SimEvent } from './sim/types';
+import type { GameMode, SimEvent } from './sim/types';
 import { GameHud } from './ui/hud';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
@@ -11,13 +11,23 @@ const renderer = new GameRenderer(canvas);
 const sound = new SoundSynth();
 
 const hud = new GameHud({
-  onStartOrRestart: () => {
+  onStartOrRestart: (mode: GameMode) => {
     sound.unlock();
-    sim.startGame();
+    sim.startGame(mode);
   },
   onEnterEndless: () => {
     sound.unlock();
     sim.enterEndlessMode();
+  },
+  onSelectMode: (mode: GameMode) => {
+    sim.setMode(mode);
+  },
+  onTogglePause: () => {
+    sound.unlock();
+    sim.togglePause();
+  },
+  onReturnToMenu: () => {
+    sim.returnToTitle();
   },
   onToggleMute: () => {
     sound.unlock();
@@ -27,8 +37,11 @@ const hud = new GameHud({
   onDebugAddSquad: () => sim.debugAddSquad(10),
 });
 
-// Input state (pointer drag + mouse steer + keyboard A/D or arrows)
+// Input state: relative touch drag (finger never blocks squad view) + direct mouse steer + keyboard
 let pointerDown = false;
+let activeTouchId: number | null = null;
+let touchStartClientX = 0;
+let touchStartTargetX = 0;
 const keys = { left: false, right: false };
 
 function steerFromPointer(clientX: number, clientY: number): void {
@@ -40,26 +53,41 @@ function steerFromPointer(clientX: number, clientY: number): void {
 
 canvas.addEventListener('pointerdown', (e) => {
   sound.unlock();
+  if (sim.state.phase !== 'playing' || sim.state.paused) return;
   pointerDown = true;
   canvas.setPointerCapture(e.pointerId);
-  steerFromPointer(e.clientX, e.clientY);
+  if (e.pointerType === 'touch') {
+    activeTouchId = e.pointerId;
+    touchStartClientX = e.clientX;
+    touchStartTargetX = sim.state.targetX;
+  } else {
+    steerFromPointer(e.clientX, e.clientY);
+  }
 });
 
 canvas.addEventListener('pointermove', (e) => {
-  if (sim.state.phase !== 'playing') return;
-  if (pointerDown || e.pointerType === 'mouse') {
+  if (sim.state.phase !== 'playing' || sim.state.paused) return;
+  if (e.pointerType === 'touch') {
+    if (!pointerDown || activeTouchId !== e.pointerId) return;
+    const rect = canvas.getBoundingClientRect();
+    const worldSpan = PLAYER_MAX_X - PLAYER_MIN_X;
+    const dxNorm = (e.clientX - touchStartClientX) / Math.max(1, rect.width);
+    sim.setTargetX(touchStartTargetX + dxNorm * worldSpan * 1.18);
+  } else if (pointerDown || e.pointerType === 'mouse') {
     steerFromPointer(e.clientX, e.clientY);
   }
 });
 
 canvas.addEventListener('pointerup', (e) => {
+  if (activeTouchId === e.pointerId) activeTouchId = null;
   pointerDown = false;
   if (canvas.hasPointerCapture(e.pointerId)) {
     canvas.releasePointerCapture(e.pointerId);
   }
 });
 
-canvas.addEventListener('pointercancel', () => {
+canvas.addEventListener('pointercancel', (e) => {
+  if (activeTouchId === e.pointerId) activeTouchId = null;
   pointerDown = false;
 });
 
@@ -67,6 +95,9 @@ window.addEventListener('keydown', (e) => {
   sound.unlock();
   if (e.code === 'KeyA' || e.code === 'ArrowLeft') keys.left = true;
   if (e.code === 'KeyD' || e.code === 'ArrowRight') keys.right = true;
+  if ((e.code === 'KeyP' || e.code === 'Escape') && sim.state.phase === 'playing') {
+    sim.togglePause();
+  }
   if (e.code === 'Space' && sim.state.phase === 'title') {
     sim.startGame();
   }
@@ -87,6 +118,22 @@ function dispatchEvents(events: SimEvent[]): void {
     switch (ev.type) {
       case 'shoot':
         sound.playShoot(ev.value ?? 0);
+        break;
+      case 'enemy_hit':
+        sound.playHitTick(Boolean(ev.isElite));
+        break;
+      case 'gate_multiply':
+        sound.playGateMultiply(ev.value ?? 2);
+        if (ev.label) {
+          const p = renderer.worldToScreen(ev.x, 1.8, ev.z);
+          hud.spawnFloatingText(p.x, p.y, ev.label, '#fef08a');
+        }
+        break;
+      case 'kill_streak':
+        sound.playStreakMilestone();
+        if (ev.label) {
+          hud.showUpgradeToast(ev.label);
+        }
         break;
       case 'pickup':
         sound.playPickup(sim.state.pickupCombo);
@@ -133,7 +180,7 @@ function dispatchEvents(events: SimEvent[]): void {
         sound.playBreach(true);
         break;
       case 'victory':
-        sound.playCrateBreak();
+        sound.playVictoryFanfare();
         break;
     }
   }
@@ -152,7 +199,7 @@ function tick(now: number): void {
   }
 
   // Apply keyboard steering smoothly
-  if (sim.state.phase === 'playing') {
+  if (sim.state.phase === 'playing' && !sim.state.paused) {
     const dir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
     if (dir !== 0) {
       sim.shiftTargetX(dir * PLAYER_KEY_SPEED * frameDt);

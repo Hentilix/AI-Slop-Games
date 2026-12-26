@@ -9,6 +9,9 @@ import {
   CRATE_Z,
   DEFENSE_LINE_Z,
   DESPAWN_Z,
+  GATE_HALF_W,
+  GATE_MAX_X,
+  GATE_MIN_X,
   GOLD_MERGE_RATIO,
   INITIAL_DEFENSE_HP,
   INITIAL_SQUAD_COUNT,
@@ -20,6 +23,7 @@ import {
   MAX_BULLETS,
   MAX_ENEMIES,
   MAX_FIRE_STREAMS,
+  MAX_MULTIPLIER_GATES,
   MAX_REINFORCEMENT_TILES,
   MAX_VISUAL_SQUAD_UNITS,
   PLAYER_FOLLOW_SPEED,
@@ -45,7 +49,16 @@ import {
 } from '../config/weapons';
 import { getWaveDef, TOTAL_CAMPAIGN_WAVES } from '../config/waves';
 import { SeededRng } from './rng';
-import type { Enemy, EnemyKind, SimState, SquadUnitSlot, StatBuffKind, WeaponCrate } from './types';
+import type {
+  Enemy,
+  EnemyKind,
+  GameMode,
+  MultiplierGate,
+  SimState,
+  SquadUnitSlot,
+  StatBuffKind,
+  WeaponCrate,
+} from './types';
 
 // Precomputed tight phalanx spiral offsets for up to 24 visible squad units
 // Compact footprint (~1.3 half-width max) so standing in Center Lane doesn't accidentally farm side lanes
@@ -78,6 +91,10 @@ export class GameSimulation {
   private lastPairKind = '';
   private shootSoundCooldown = 0;
   private recoilPhase = 0;
+  private gateRespawnCooldown = 0;
+  private gateCycleCount = 0;
+  private nextStreakMilestone = 30;
+  private modePreference: GameMode = 'classic';
 
   // Reusable flat Z-buckets for fast O(1) neighborhood lookups (bullets, splash, separation)
   private enemyBuckets: Enemy[][] = Array.from({ length: GRID_BUCKET_COUNT }, () => []);
@@ -85,15 +102,43 @@ export class GameSimulation {
   private tickExplosionEvents = 0;
   private tickKillBurstEvents = 0;
   private tickHitEvents = 0;
+  private tickGateEvents = 0;
 
-  constructor(seed = 20261226) {
+  constructor(seed = 20261226, mode: GameMode = 'classic') {
     this.rng = new SeededRng(seed);
+    this.modePreference = mode;
     this.state = this.createInitialState();
     this.rebuildSquadSlots();
   }
 
   public getCurrentWeapon(): WeaponDef {
     return WEAPONS[this.state.weaponTier];
+  }
+
+  public setMode(mode: GameMode): void {
+    this.modePreference = mode;
+    this.state.mode = mode;
+    if (mode === 'classic') {
+      this.state.multiplierGates.length = 0;
+    }
+  }
+
+  public setPaused(paused: boolean): void {
+    if (this.state.phase !== 'playing') {
+      this.state.paused = false;
+      return;
+    }
+    this.state.paused = paused;
+  }
+
+  public togglePause(): boolean {
+    if (this.state.phase !== 'playing') return false;
+    this.state.paused = !this.state.paused;
+    return this.state.paused;
+  }
+
+  public returnToTitle(): void {
+    this.reset();
   }
 
   public reset(seed = Date.now()): void {
@@ -105,13 +150,22 @@ export class GameSimulation {
     this.lastPairKind = '';
     this.shootSoundCooldown = 0;
     this.recoilPhase = 0;
+    this.gateRespawnCooldown = 0;
+    this.gateCycleCount = 0;
+    this.nextStreakMilestone = 30;
     this.state = this.createInitialState();
     this.rebuildSquadSlots();
   }
 
-  public startGame(): void {
+  public startGame(mode?: GameMode): void {
+    if (mode) {
+      this.modePreference = mode;
+    }
     if (this.state.phase !== 'title') {
       this.reset();
+    } else {
+      this.state.mode = this.modePreference;
+      this.state.paused = false;
     }
     this.state.phase = 'playing';
     // Pre-populate a continuous, tightly packed train of +1 tiles along the entire left conveyor
@@ -119,6 +173,9 @@ export class GameSimulation {
     for (let z = 6.2; z >= SPAWN_Z; z -= REINFORCEMENT_TILE_PITCH) {
       if (this.state.reinforcementTiles.length >= MAX_REINFORCEMENT_TILES) break;
       this.spawnReinforcementTile(z, 1, false, startSpeed);
+    }
+    if (this.state.mode === 'gates') {
+      this.spawnGateLayout();
     }
   }
 
@@ -153,10 +210,15 @@ export class GameSimulation {
     this.tickExplosionEvents = 0;
     this.tickKillBurstEvents = 0;
     this.tickHitEvents = 0;
+    this.tickGateEvents = 0;
 
     if (s.phase !== 'playing') {
       // Gentle idle animation on title screen
       s.conveyorOffset = (s.conveyorOffset + dt * 2.5) % 4;
+      return;
+    }
+
+    if (s.paused) {
       return;
     }
 
@@ -181,8 +243,17 @@ export class GameSimulation {
       if (s.pickupComboTimer === 0) s.pickupCombo = 0;
     }
 
+    if (s.killStreakTimer > 0) {
+      s.killStreakTimer = Math.max(0, s.killStreakTimer - dt);
+      if (s.killStreakTimer === 0) {
+        s.killStreak = 0;
+        this.nextStreakMilestone = 30;
+      }
+    }
+
     this.updatePlayer(dt);
     this.updateCrateDropAndFx(dt);
+    this.updateMultiplierGates(dt);
     this.updateWaveSpawning(dt);
     this.updateLeftLane(dt);
     this.updateShooting(dt);
@@ -226,6 +297,8 @@ export class GameSimulation {
   private createInitialState(): SimState {
     return {
       phase: 'title',
+      mode: this.modePreference,
+      paused: false,
       endlessMode: false,
       wave: 1,
       waveElapsed: 0,
@@ -256,6 +329,8 @@ export class GameSimulation {
       fireCooldown: 0,
       pickupCombo: 0,
       pickupComboTimer: 0,
+      killStreak: 0,
+      killStreakTimer: 0,
       hitStopTimer: 0,
 
       enemies: [],
@@ -274,6 +349,7 @@ export class GameSimulation {
       },
       crates: this.createInitialChoicePair(),
       activeCrateSlot: -1,
+      multiplierGates: [],
 
       conveyorOffset: 0,
       stats: {
@@ -281,6 +357,8 @@ export class GameSimulation {
         eliteKills: 0,
         peakSquad: INITIAL_SQUAD_COUNT,
         cratesBroken: 0,
+        gatesTriggered: 0,
+        bestStreak: 0,
         elapsedTime: 0,
       },
       events: [],
@@ -721,6 +799,111 @@ export class GameSimulation {
     }
   }
 
+  private updateMultiplierGates(dt: number): void {
+    const s = this.state;
+    if (s.mode !== 'gates') {
+      if (s.multiplierGates.length > 0) s.multiplierGates.length = 0;
+      return;
+    }
+
+    for (let i = s.multiplierGates.length - 1; i >= 0; i--) {
+      const g = s.multiplierGates[i];
+      g.pulseTimer = Math.max(0, g.pulseTimer - dt);
+      g.remainingTime -= dt;
+      if (g.remainingTime <= 0) {
+        s.multiplierGates.splice(i, 1);
+        continue;
+      }
+
+      g.x += g.vx * dt;
+      if (g.x < g.minX) {
+        g.x = g.minX;
+        g.vx = Math.abs(g.vx);
+      } else if (g.x > g.maxX) {
+        g.x = g.maxX;
+        g.vx = -Math.abs(g.vx);
+      }
+    }
+
+    if (s.multiplierGates.length === 0) {
+      this.gateRespawnCooldown -= dt;
+      if (this.gateRespawnCooldown <= 0) {
+        this.spawnGateLayout();
+      }
+    }
+  }
+
+  private spawnGateLayout(): void {
+    const s = this.state;
+    if (s.mode !== 'gates') return;
+    s.multiplierGates.length = 0;
+    this.gateCycleCount += 1;
+
+    const wave = s.wave;
+    const baseLife = 12.5;
+    const speedScale = Math.min(1.65, 1 + (wave - 1) * 0.08);
+
+    // Wave 1-2: crisp patrolling x2 gate (and x3 on alternating cycles from Wave 2+)
+    // Wave 3+: unlock staggered dual gates (front x2 + rear x2/x3) so lining up yields x4 / x6!
+    const dualLayout = wave >= 3 && (wave >= 5 || this.gateCycleCount % 2 === 0);
+
+    if (!dualLayout) {
+      const mult: 2 | 3 = wave >= 2 && this.gateCycleCount % 2 === 0 ? 3 : 2;
+      const startLeft = this.gateCycleCount % 2 === 1;
+      const gate: MultiplierGate = {
+        id: this.nextId++,
+        x: startLeft ? GATE_MIN_X + 0.35 : GATE_MAX_X - 0.35,
+        z: -5.2,
+        halfW: GATE_HALF_W,
+        multiplier: mult,
+        vx: (startLeft ? 1 : -1) * 1.45 * speedScale,
+        minX: GATE_MIN_X,
+        maxX: GATE_MAX_X,
+        pulseTimer: 0.25,
+        remainingTime: baseLife,
+        maxTime: baseLife,
+        triggersCount: 0,
+      };
+      s.multiplierGates.push(gate);
+    } else {
+      const frontMult: 2 | 3 = wave >= 7 && this.gateCycleCount % 3 === 0 ? 3 : 2;
+      const rearMult: 2 | 3 = wave >= 4 ? 3 : 2;
+      const frontGate: MultiplierGate = {
+        id: this.nextId++,
+        x: GATE_MIN_X + 0.2,
+        z: -3.6,
+        halfW: GATE_HALF_W * 0.92,
+        multiplier: frontMult,
+        vx: 1.55 * speedScale,
+        minX: GATE_MIN_X,
+        maxX: GATE_MAX_X,
+        pulseTimer: 0.25,
+        remainingTime: baseLife + 1.5,
+        maxTime: baseLife + 1.5,
+        triggersCount: 0,
+      };
+      const rearGate: MultiplierGate = {
+        id: this.nextId++,
+        x: GATE_MAX_X - 0.2,
+        z: -11.4,
+        halfW: GATE_HALF_W * 0.94,
+        multiplier: rearMult,
+        vx: -1.85 * speedScale,
+        minX: GATE_MIN_X,
+        maxX: GATE_MAX_X,
+        pulseTimer: 0.25,
+        remainingTime: baseLife + 1.5,
+        maxTime: baseLife + 1.5,
+        triggersCount: 0,
+      };
+      if (s.multiplierGates.length < MAX_MULTIPLIER_GATES) {
+        s.multiplierGates.push(frontGate, rearGate);
+      }
+    }
+
+    this.gateRespawnCooldown = 1.6;
+  }
+
   private updateWaveSpawning(dt: number): void {
     const s = this.state;
     const def = getWaveDef(s.wave);
@@ -802,14 +985,17 @@ export class GameSimulation {
           : this.rng.range(-0.85, 0.85);
     const z = SPAWN_Z - this.rng.range(0, 1.8);
 
+    const hpScale = this.state.mode === 'gates' ? (kind === 'mob' ? 1.35 : 1.45) : 1.0;
+    const scaledHp = Math.round(hp * hpScale * 10) / 10;
+
     this.state.enemies.push({
       id: this.nextId++,
       kind,
       x,
       z,
       radius,
-      hp,
-      maxHp: hp,
+      hp: scaledHp,
+      maxHp: scaledHp,
       speed: kind === 'mob' ? speed * this.rng.range(0.93, 1.07) : speed,
       hitFlash: 0,
       wobblePhase: this.rng.range(0, Math.PI * 2),
@@ -1003,6 +1189,8 @@ export class GameSimulation {
           length: weapon.bulletLength * (0.95 + sizeBoost * 0.12),
           radius: weapon.bulletRadius * sizeBoost,
           fromGold: slot.isGold,
+          passedGateIds: [],
+          amplifiedMult: 1,
         });
         firedAny = true;
       }
@@ -1035,12 +1223,94 @@ export class GameSimulation {
 
     for (let i = s.bullets.length - 1; i >= 0; i--) {
       const b = s.bullets[i];
+      const prevZ = b.z;
       b.x += b.vx * dt;
       b.z += b.vz * dt;
 
       if (b.z < SPAWN_Z - 3 || b.x < LEFT_LANE_MIN_X - 1 || b.x > RIGHT_LANE_CENTER_X + 3.2) {
         this.removeBulletAt(i);
         continue;
+      }
+
+      // 0. Center-Lane Multiplier Gates (x2 / x3 bullet fan-out or lossless beam consolidation)
+      if (s.mode === 'gates' && s.multiplierGates.length > 0 && b.vz < 0) {
+        for (let gIdx = 0; gIdx < s.multiplierGates.length; gIdx++) {
+          const gate = s.multiplierGates[gIdx];
+          if (prevZ >= gate.z - 0.35 && b.z <= gate.z + 0.35) {
+            if (
+              Math.abs(b.x - gate.x) <= gate.halfW + b.radius * 0.5 &&
+              !b.passedGateIds.includes(gate.id)
+            ) {
+              b.passedGateIds.push(gate.id);
+              gate.pulseTimer = 0.22;
+              gate.triggersCount += 1;
+              s.stats.gatesTriggered += 1;
+
+              const mult = gate.multiplier;
+              const nextMult = Math.min(12, b.amplifiedMult * mult);
+              const extraClones = mult - 1;
+              const canVisuallySplit =
+                b.amplifiedMult === 1 && s.bullets.length + extraClones <= MAX_BULLETS - 20;
+
+              if (canVisuallySplit) {
+                const ampColor = mult === 3 ? 0xfde047 : 0x38f9d7;
+                b.amplifiedMult = nextMult;
+                b.color = ampColor;
+                b.radius = Math.min(0.42, b.radius * 1.12);
+                b.length = Math.min(2.4, b.length * 1.08);
+                const fanSpeed = mult === 3 ? 2.4 : 1.7;
+                const baseVx = b.vx;
+                b.vx = baseVx - (mult === 2 ? fanSpeed * 0.5 : 0);
+
+                for (let c = 0; c < extraClones; c++) {
+                  const dir = mult === 2 ? 1 : c === 0 ? -1 : 1;
+                  const cloneX = Math.max(
+                    CENTER_LANE_MIN_X + 0.2,
+                    Math.min(CENTER_LANE_MAX_X - 0.2, b.x + dir * 0.22),
+                  );
+                  s.bullets.push({
+                    id: this.nextId++,
+                    x: cloneX,
+                    z: b.z,
+                    vx: baseVx + dir * fanSpeed,
+                    vz: b.vz,
+                    damage: b.damage,
+                    pierceLeft: b.pierceLeft,
+                    hitIds: [...b.hitIds],
+                    explosionRadius: b.explosionRadius,
+                    splashFactor: b.splashFactor,
+                    knockback: b.knockback,
+                    color: ampColor,
+                    length: b.length,
+                    radius: b.radius,
+                    fromGold: b.fromGold,
+                    passedGateIds: [...b.passedGateIds],
+                    amplifiedMult: nextMult,
+                  });
+                }
+              } else {
+                // Lossless consolidation: preserve 100% of multiplier DPS without overflowing bullet pool
+                b.damage *= mult;
+                b.amplifiedMult = nextMult;
+                b.radius = Math.min(0.46, b.radius * 1.2);
+                b.length = Math.min(2.6, b.length * 1.16);
+                b.color = nextMult >= 4 ? 0xfef08a : mult === 3 ? 0xfde047 : 0x38f9d7;
+              }
+
+              if (this.tickGateEvents < 2) {
+                this.tickGateEvents += 1;
+                s.events.push({
+                  type: 'gate_multiply',
+                  x: b.x,
+                  z: gate.z,
+                  value: nextMult,
+                  color: nextMult >= 4 ? 0xfef08a : mult === 3 ? 0xfacc15 : 0x38bdf8,
+                  label: nextMult >= 4 ? `⚡ x${nextMult} 串联倍增！` : undefined,
+                });
+              }
+            }
+          }
+        }
       }
 
       // 1. Check Right-Lane Focused Choice Crate hit (only hits the chosen crate, zero accidental sibling damage)
@@ -1306,9 +1576,37 @@ export class GameSimulation {
       e.z = Math.max(SPAWN_Z, e.z - knockback);
     }
 
+    if (e.hp > 0 && this.tickHitEvents < 2) {
+      this.tickHitEvents++;
+      s.events.push({
+        type: 'enemy_hit',
+        x: e.x,
+        z: e.z,
+        isElite: e.kind !== 'mob',
+      });
+    }
+
     if (e.hp <= 0) {
       const isElite = e.kind !== 'mob';
       s.stats.kills += 1;
+      s.killStreak += 1;
+      s.killStreakTimer = 2.4;
+      if (s.killStreak > s.stats.bestStreak) {
+        s.stats.bestStreak = s.killStreak;
+      }
+      if (s.killStreak >= this.nextStreakMilestone) {
+        const achieved = this.nextStreakMilestone;
+        this.nextStreakMilestone =
+          achieved < 80 ? 80 : achieved < 150 ? 150 : achieved < 250 ? 250 : achieved + 150;
+        s.events.push({
+          type: 'kill_streak',
+          x: e.x,
+          z: e.z,
+          value: achieved,
+          color: 0xf97316,
+          label: `🔥 ${achieved} 连杀！`,
+        });
+      }
       if (isElite) s.stats.eliteKills += 1;
       if (isElite || this.tickKillBurstEvents < 8) {
         if (!isElite) this.tickKillBurstEvents++;
