@@ -55,7 +55,7 @@ export const WEAPONS: readonly WeaponDef[] = [
     tier: 1,
     name: '双联速射枪',
     shortDesc: '双管齐发·压制提速',
-    crateHp: 45,
+    crateHp: 85,
     fireRate: 3.1,
     damage: 1.2,
     pellets: 2,
@@ -74,7 +74,7 @@ export const WEAPONS: readonly WeaponDef[] = [
     tier: 2,
     name: '爆裂霰弹枪',
     shortDesc: '三发扇面·击退怪墙',
-    crateHp: 240,
+    crateHp: 460,
     fireRate: 2.3,
     damage: 1.6,
     pellets: 3,
@@ -93,7 +93,7 @@ export const WEAPONS: readonly WeaponDef[] = [
     tier: 3,
     name: '穿透磁轨炮',
     shortDesc: '高速光束·连穿3敌',
-    crateHp: 760,
+    crateHp: 1500,
     fireRate: 2.2,
     damage: 7.0,
     pellets: 1,
@@ -112,7 +112,7 @@ export const WEAPONS: readonly WeaponDef[] = [
     tier: 4,
     name: '爆裂火箭炮',
     shortDesc: '范围爆破·清潮利器',
-    crateHp: 2100,
+    crateHp: 4200,
     fireRate: 1.75,
     damage: 12.2,
     pellets: 1,
@@ -131,7 +131,7 @@ export const WEAPONS: readonly WeaponDef[] = [
     tier: 5,
     name: '毁灭加特林',
     shortDesc: '双链狂扫·穿透微溅',
-    crateHp: 5200,
+    crateHp: 10500,
     fireRate: 4.2,
     damage: 3.6,
     pellets: 2,
@@ -150,7 +150,7 @@ export const WEAPONS: readonly WeaponDef[] = [
     tier: 6,
     name: '电弧特斯拉炮',
     shortDesc: '高压电弧·连穿4敌+电爆',
-    crateHp: 11500,
+    crateHp: 23500,
     fireRate: 2.6,
     damage: 15.8,
     pellets: 1,
@@ -169,7 +169,7 @@ export const WEAPONS: readonly WeaponDef[] = [
     tier: 7,
     name: '双联重型离子炮',
     shortDesc: '双发离子团·穿透轰炸',
-    crateHp: 23000,
+    crateHp: 48000,
     fireRate: 2.8,
     damage: 10.2,
     pellets: 2,
@@ -188,7 +188,7 @@ export const WEAPONS: readonly WeaponDef[] = [
     tier: 8,
     name: '轨道光束加农',
     shortDesc: '深红激光·贯通6敌',
-    crateHp: 42000,
+    crateHp: 90000,
     fireRate: 2.4,
     damage: 32.5,
     pellets: 1,
@@ -207,7 +207,7 @@ export const WEAPONS: readonly WeaponDef[] = [
     tier: 9,
     name: '星核歼星炮',
     shortDesc: '双星核弹·大范围湮灭',
-    crateHp: 75000,
+    crateHp: 165000,
     fireRate: 2.3,
     damage: 23.0,
     pellets: 2,
@@ -225,7 +225,7 @@ export const WEAPONS: readonly WeaponDef[] = [
 ];
 
 export const MAX_WEAPON_TIER = WEAPONS.length - 1;
-export const OVERDRIVE_BASE_CRATE_HP = 110000;
+export const OVERDRIVE_BASE_CRATE_HP = 240000;
 export const OVERDRIVE_HP_GROWTH = 1.6;
 export const OVERDRIVE_DAMAGE_BONUS = 0.28;
 

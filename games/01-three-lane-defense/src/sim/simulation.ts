@@ -16,6 +16,7 @@ import {
   LEFT_LANE_CENTER_X,
   LEFT_LANE_MAX_X,
   LEFT_LANE_MIN_X,
+  LEFT_TILE_BASE_SPEED,
   MAX_BULLETS,
   MAX_ENEMIES,
   MAX_FIRE_STREAMS,
@@ -25,6 +26,7 @@ import {
   PLAYER_MAX_X,
   PLAYER_MIN_X,
   PLAYER_Z,
+  REINFORCEMENT_TILE_PITCH,
   RIGHT_LANE_CENTER_X,
   RIGHT_LANE_MIN_X,
   SPAWN_Z,
@@ -43,15 +45,15 @@ import { SeededRng } from './rng';
 import type { Enemy, EnemyKind, SimState, SquadUnitSlot, WeaponCrate } from './types';
 
 // Precomputed tight phalanx spiral offsets for up to 24 visible squad units
-// Compact footprint (~1.6 half-width max) so standing in Center Lane doesn't accidentally farm side lanes
+// Compact footprint (~1.3 half-width max) so standing in Center Lane doesn't accidentally farm side lanes
 const FORMATION_OFFSETS: ReadonlyArray<{ dx: number; dz: number }> = (() => {
   const pts: Array<{ dx: number; dz: number }> = [{ dx: 0, dz: 0 }];
   const goldenAngle = 2.399963229728653;
   for (let i = 1; i < MAX_VISUAL_SQUAD_UNITS; i++) {
-    const r = 0.34 * Math.sqrt(i);
+    const r = 0.27 * Math.sqrt(i);
     const a = i * goldenAngle;
     pts.push({
-      dx: Math.cos(a) * r * 0.98,
+      dx: Math.cos(a) * r * 0.96,
       dz: Math.sin(a) * r * 0.78,
     });
   }
@@ -68,7 +70,6 @@ export class GameSimulation {
   private rng: SeededRng;
   private nextId = 1;
   private mobSpawnAcc = 0;
-  private tileSpawnAcc = 0;
   private blockerSpawnedForWave = 0;
   private shootSoundCooldown = 0;
   private recoilPhase = 0;
@@ -94,7 +95,6 @@ export class GameSimulation {
     this.rng = new SeededRng(seed);
     this.nextId = 1;
     this.mobSpawnAcc = 0;
-    this.tileSpawnAcc = 0;
     this.blockerSpawnedForWave = 0;
     this.shootSoundCooldown = 0;
     this.recoilPhase = 0;
@@ -107,9 +107,12 @@ export class GameSimulation {
       this.reset();
     }
     this.state.phase = 'playing';
-    // Seed 2 starter +1 tiles already visible on the left conveyor for immediate visual pull
-    this.spawnReinforcementTile(-12, 1, false);
-    this.spawnReinforcementTile(-3, 1, false);
+    // Pre-populate a continuous, tightly packed train of +1 tiles along the entire left conveyor
+    const startSpeed = getWaveDef(1).leftTileSpeed;
+    for (let z = 6.2; z >= SPAWN_Z; z -= REINFORCEMENT_TILE_PITCH) {
+      if (this.state.reinforcementTiles.length >= MAX_REINFORCEMENT_TILES) break;
+      this.spawnReinforcementTile(z, 1, false, startSpeed);
+    }
   }
 
   public enterEndlessMode(): void {
@@ -156,8 +159,10 @@ export class GameSimulation {
       return;
     }
 
+    const waveDef = getWaveDef(s.wave);
     s.stats.elapsedTime += dt;
-    s.conveyorOffset = (s.conveyorOffset + dt * 7.8) % 4;
+    // Exact UV sync: 1 conveyorOffset unit = 1.125 world Z units
+    s.conveyorOffset = (s.conveyorOffset + dt * (waveDef.leftTileSpeed / 1.125)) % 4;
     s.waveElapsed += dt;
     s.waveBannerTimer = Math.max(0, s.waveBannerTimer - dt);
     s.upgradeGlowTimer = Math.max(0, s.upgradeGlowTimer - dt);
@@ -490,42 +495,49 @@ export class GameSimulation {
   private updateLeftLane(dt: number): void {
     const s = this.state;
     const def = getWaveDef(s.wave);
-
-    this.tileSpawnAcc += dt;
-    if (this.tileSpawnAcc >= def.leftTileInterval) {
-      this.tileSpawnAcc -= def.leftTileInterval;
-      if (s.reinforcementTiles.length < MAX_REINFORCEMENT_TILES) {
-        this.spawnReinforcementTile(SPAWN_Z + 4, def.leftTileValue, false);
-      }
-    }
-
+    const beltSpeed = def.leftTileSpeed;
     const blockerActive = s.leftBlocker.active;
     const blockerStopZ = LEFT_BLOCKER_Z - 1.5;
 
-    for (let i = s.reinforcementTiles.length - 1; i >= 0; i--) {
-      const tile = s.reinforcementTiles[i];
-      const nextZ = tile.z + tile.speed * dt;
+    // Maintain front-to-back order (largest z first) so queued tiles stack nose-to-tail without overlap
+    if (s.reinforcementTiles.length > 1) {
+      s.reinforcementTiles.sort((a, b) => b.z - a.z);
+    }
 
-      if (blockerActive && tile.z <= blockerStopZ && nextZ >= blockerStopZ) {
-        tile.z = blockerStopZ;
-        tile.heldByBlocker = true;
+    const catchHalfW = Math.min(1.55, Math.max(BASE_PICKUP_HALF_WIDTH, s.squadHalfWidth * 0.85));
+    const xOverlap =
+      s.playerX <= LEFT_LANE_MAX_X + 0.75 &&
+      s.playerX - catchHalfW <= LEFT_LANE_MAX_X - 0.15 &&
+      s.playerX + catchHalfW >= LEFT_LANE_MIN_X + 0.15;
+
+    let blockedFrontZ = Infinity;
+    let write = 0;
+
+    for (let i = 0; i < s.reinforcementTiles.length; i++) {
+      const tile = s.reinforcementTiles[i];
+      tile.speed = beltSpeed;
+      const desiredZ = tile.z + beltSpeed * dt;
+
+      if (blockerActive && tile.z <= blockerStopZ + 0.05) {
+        const stopZ = Math.min(blockerStopZ, blockedFrontZ - REINFORCEMENT_TILE_PITCH);
+        if (desiredZ >= stopZ) {
+          tile.z = stopZ;
+          tile.heldByBlocker = true;
+        } else {
+          tile.z = desiredZ;
+          tile.heldByBlocker = false;
+        }
+        blockedFrontZ = tile.z;
       } else {
         tile.heldByBlocker = false;
-        tile.z = nextZ;
+        tile.z = desiredZ;
       }
 
       const zDist = Math.abs(tile.z - PLAYER_Z);
-      // Require player to actually move near/into the left lane to catch tiles (no passive center-lane vacuuming)
-      const catchHalfW = Math.min(1.55, Math.max(BASE_PICKUP_HALF_WIDTH, s.squadHalfWidth * 0.85));
-      const xOverlap =
-        s.playerX <= LEFT_LANE_MAX_X + 0.75 &&
-        s.playerX - catchHalfW <= LEFT_LANE_MAX_X - 0.15 &&
-        s.playerX + catchHalfW >= LEFT_LANE_MIN_X + 0.15;
-
-      if (zDist <= 1.25 && xOverlap) {
+      if (zDist <= 1.05 && xOverlap) {
         this.addSquad(tile.value);
-        s.pickupCombo = Math.min(20, s.pickupCombo + 1);
-        s.pickupComboTimer = 1.6;
+        s.pickupCombo = Math.min(24, s.pickupCombo + 1);
+        s.pickupComboTimer = 0.95;
         s.events.push({
           type: 'pickup',
           x: tile.x,
@@ -534,23 +546,54 @@ export class GameSimulation {
           label: `+${tile.value}`,
           color: 0x38bdf8,
         });
-        s.reinforcementTiles.splice(i, 1);
         continue;
       }
 
       if (tile.z > DESPAWN_Z) {
-        s.reinforcementTiles.splice(i, 1);
+        continue;
       }
+
+      if (write !== i) {
+        s.reinforcementTiles[write] = tile;
+      }
+      write++;
+    }
+    s.reinforcementTiles.length = write;
+
+    // Continuous gapless spawning: pack new tiles tightly right behind the tail of the train
+    let backmostZ = Infinity;
+    for (let i = 0; i < s.reinforcementTiles.length; i++) {
+      if (s.reinforcementTiles[i].z < backmostZ) {
+        backmostZ = s.reinforcementTiles[i].z;
+      }
+    }
+
+    if (backmostZ === Infinity) {
+      this.spawnReinforcementTile(SPAWN_Z, def.leftTileValue, false, beltSpeed);
+      backmostZ = SPAWN_Z;
+    }
+
+    while (
+      s.reinforcementTiles.length < MAX_REINFORCEMENT_TILES &&
+      backmostZ >= SPAWN_Z + REINFORCEMENT_TILE_PITCH
+    ) {
+      backmostZ -= REINFORCEMENT_TILE_PITCH;
+      this.spawnReinforcementTile(backmostZ, def.leftTileValue, false, beltSpeed);
     }
   }
 
-  private spawnReinforcementTile(z: number, value: number, heldByBlocker: boolean): void {
+  private spawnReinforcementTile(
+    z: number,
+    value: number,
+    heldByBlocker: boolean,
+    speed = LEFT_TILE_BASE_SPEED,
+  ): void {
     this.state.reinforcementTiles.push({
       id: this.nextId++,
       x: LEFT_LANE_CENTER_X,
       z,
       value,
-      speed: 8.6,
+      speed,
       heldByBlocker,
     });
   }
@@ -664,9 +707,10 @@ export class GameSimulation {
         continue;
       }
 
-      // 1. Check Right-Lane Weapon Crate hit
+      // 1. Check Right-Lane Weapon Crate hit (require moving toward right lane so center-lane play never accidentally cracks it)
       if (
         crate.dropY <= 0.6 &&
+        s.playerX >= RIGHT_LANE_MIN_X - 0.75 &&
         b.x >= RIGHT_LANE_MIN_X - 0.15 &&
         Math.abs(b.x - crate.x) <= CRATE_HALF_W + b.radius &&
         Math.abs(b.z - crate.z) <= CRATE_HALF_D + b.radius
@@ -817,9 +861,28 @@ export class GameSimulation {
         label: '增援闸门开启！',
         color: 0x38bdf8,
       });
-      for (let k = 0; k < b.rewardCount; k++) {
-        if (s.reinforcementTiles.length >= MAX_REINFORCEMENT_TILES) break;
-        this.spawnReinforcementTile(LEFT_BLOCKER_Z - 1.2 - k * 2.1, b.rewardValue, false);
+      // Upgrade the front queued tiles cleanly in-place (preserving tight packing without overlaps)
+      const behindTiles = s.reinforcementTiles
+        .filter((t) => t.z <= LEFT_BLOCKER_Z)
+        .sort((a, c) => c.z - a.z);
+      let upgraded = 0;
+      for (const t of behindTiles) {
+        t.heldByBlocker = false;
+        if (upgraded < b.rewardCount) {
+          t.value = Math.max(t.value, b.rewardValue);
+          upgraded++;
+        }
+      }
+      // If fewer tiles were queued behind the blocker than rewardCount, pad tightly behind them
+      let spawnZ =
+        behindTiles.length > 0
+          ? behindTiles[behindTiles.length - 1].z - REINFORCEMENT_TILE_PITCH
+          : LEFT_BLOCKER_Z - 1.5;
+      const beltSpeed = getWaveDef(s.wave).leftTileSpeed;
+      while (upgraded < b.rewardCount && s.reinforcementTiles.length < MAX_REINFORCEMENT_TILES) {
+        this.spawnReinforcementTile(spawnZ, b.rewardValue, false, beltSpeed);
+        spawnZ -= REINFORCEMENT_TILE_PITCH;
+        upgraded++;
       }
     }
   }

@@ -13,6 +13,7 @@ import {
   MAX_ENEMIES,
   MAX_REINFORCEMENT_TILES,
   MAX_VISUAL_SQUAD_UNITS,
+  REINFORCEMENT_TILE_DEPTH,
   RIGHT_LANE_CENTER_X,
   RIGHT_LANE_MAX_X,
   RIGHT_LANE_MIN_X,
@@ -246,7 +247,7 @@ export class GameRenderer {
     }
 
     // 6. Left lane tile pool
-    const tileGeo = new THREE.BoxGeometry(2.85, 0.38, 1.65);
+    const tileGeo = new THREE.BoxGeometry(2.85, 0.38, REINFORCEMENT_TILE_DEPTH);
     const tileSideMat = new THREE.MeshStandardMaterial({ color: 0x0369a1, roughness: 0.35 });
     for (let i = 0; i < MAX_REINFORCEMENT_TILES; i++) {
       const faceMat = new THREE.MeshStandardMaterial({
@@ -255,7 +256,7 @@ export class GameRenderer {
       });
       const mats = [tileSideMat, tileSideMat, faceMat, tileSideMat, faceMat, tileSideMat];
       const mesh = new THREE.Mesh(tileGeo, mats);
-      mesh.castShadow = true;
+      mesh.castShadow = false;
       mesh.receiveShadow = true;
       mesh.visible = false;
       this.scene.add(mesh);

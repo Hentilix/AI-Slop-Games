@@ -44,6 +44,11 @@ export const MAX_ENEMIES = 900;
 export const MAX_BULLETS = 320;
 export const MAX_REINFORCEMENT_TILES = 48;
 
+// Left lane reinforcement conveyor (tightly packed train)
+export const REINFORCEMENT_TILE_DEPTH = 1.65;
+export const REINFORCEMENT_TILE_PITCH = 1.82; // Tight ~0.17 seam between consecutive tiles
+export const LEFT_TILE_BASE_SPEED = 5.4;
+
 // Weapon Crate bounds
 export const CRATE_HALF_W = 1.45;
 export const CRATE_HALF_D = 1.35;

@@ -6,6 +6,7 @@ import {
   MAX_BULLETS,
   MAX_VISUAL_SQUAD_UNITS,
   PLAYER_Z,
+  REINFORCEMENT_TILE_PITCH,
   RIGHT_LANE_CENTER_X,
   SIM_DT,
 } from '../src/config/constants';
@@ -21,17 +22,54 @@ function stepSeconds(sim: GameSimulation, seconds: number): void {
 }
 
 describe('Three-Lane Defense Simulation', () => {
+  test('left-lane +1 tiles are tightly packed continuously and queue cleanly behind blockers', () => {
+    const sim = new GameSimulation(42);
+    sim.startGame();
+    // Conveyor starts pre-populated with a dense train
+    expect(sim.state.reinforcementTiles.length).toBeGreaterThanOrEqual(18);
+
+    // Run for 3 seconds and verify every pair of adjacent tiles stays tightly spaced
+    stepSeconds(sim, 3.0);
+    const sorted = [...sim.state.reinforcementTiles].sort((a, b) => b.z - a.z);
+    expect(sorted.length).toBeGreaterThanOrEqual(24);
+    for (let i = 1; i < sorted.length; i++) {
+      const gap = sorted[i - 1].z - sorted[i].z;
+      expect(gap).toBeCloseTo(REINFORCEMENT_TILE_PITCH, 2);
+    }
+
+    // Activate blocker and confirm tiles queue nose-to-tail without collapsing onto the same Z
+    sim.state.leftBlocker = {
+      active: true,
+      x: LEFT_LANE_CENTER_X,
+      z: 5.4,
+      hp: 500,
+      maxHp: 500,
+      hitFlash: 0,
+      shake: 0,
+      rewardCount: 4,
+      rewardValue: 2,
+    };
+    stepSeconds(sim, 2.0);
+    const queued = sim.state.reinforcementTiles
+      .filter((t) => t.heldByBlocker)
+      .sort((a, b) => b.z - a.z);
+    expect(queued.length).toBeGreaterThanOrEqual(5);
+    for (let i = 1; i < queued.length; i++) {
+      expect(queued[i - 1].z - queued[i].z).toBeCloseTo(REINFORCEMENT_TILE_PITCH, 2);
+    }
+  });
+
   test('starts cleanly and catches left-lane +1 tiles directly on contact', () => {
     const sim = new GameSimulation(42);
     sim.startGame();
     expect(sim.state.phase).toBe('playing');
     expect(sim.state.squadCount).toBe(1);
 
-    // Move squad into left lane to catch incoming starter +1 tiles
+    // Move squad into left lane to catch incoming tightly-packed +1 train
     sim.setTargetX(LEFT_LANE_CENTER_X);
     stepSeconds(sim, 3.0);
 
-    expect(sim.state.squadCount).toBeGreaterThan(2);
+    expect(sim.state.squadCount).toBeGreaterThanOrEqual(6);
     expect(sim.state.stats.peakSquad).toBe(sim.state.squadCount);
   });
 
@@ -55,9 +93,9 @@ describe('Three-Lane Defense Simulation', () => {
     expect(sim.state.crate.hp).toBe(WEAPONS[1].crateHp);
 
     // Boost squad slightly and park in right lane
-    sim.debugAddSquad(4);
+    sim.debugAddSquad(7);
     sim.setTargetX(RIGHT_LANE_CENTER_X);
-    stepSeconds(sim, 2.5);
+    stepSeconds(sim, 2.8);
 
     expect(sim.state.weaponTier).toBeGreaterThanOrEqual(1);
     expect(sim.state.stats.cratesBroken).toBeGreaterThanOrEqual(1);

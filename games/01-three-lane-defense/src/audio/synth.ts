@@ -60,20 +60,21 @@ export class SoundSynth {
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
 
-    // Escalating pentatonic pitch with pickup streak — signature dopamine chime!
-    const semitones = Math.min(18, combo);
-    const freq = 440 * Math.pow(2, semitones / 12);
+    // Crisp ascending pentatonic arpeggio for rapid tightly-packed +1 sweeps
+    const pentatonic = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24];
+    const idx = Math.max(0, Math.min(pentatonic.length - 1, combo - 1));
+    const freq = 440 * Math.pow(2, pentatonic[idx] / 12);
     osc.type = 'sine';
     osc.frequency.setValueAtTime(freq, now);
-    osc.frequency.exponentialRampToValueAtTime(freq * 1.35, now + 0.09);
+    osc.frequency.exponentialRampToValueAtTime(freq * 1.25, now + 0.07);
 
-    gain.gain.setValueAtTime(0.11, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    gain.gain.setValueAtTime(0.085, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
 
     osc.connect(gain);
     gain.connect(this.ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.12);
+    osc.stop(now + 0.09);
   }
 
   public playCrateBreak(): void {
