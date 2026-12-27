@@ -108,6 +108,18 @@ export function createRightLaneTexture(): THREE.CanvasTexture {
   ctx.lineWidth = 4;
   ctx.strokeRect(10, 10, 236, 236);
 
+  ctx.strokeStyle = 'rgba(250, 204, 21, 0.55)';
+  ctx.lineWidth = 7;
+  for (const x of [64, 192]) {
+    for (const y of [26, 90, 154, 218]) {
+      ctx.beginPath();
+      ctx.moveTo(x - 32, y);
+      ctx.lineTo(x, y + 18);
+      ctx.lineTo(x + 32, y);
+      ctx.stroke();
+    }
+  }
+
   // Center dashed divider separating the two side-by-side choice sub-lanes
   ctx.fillStyle = 'rgba(250, 204, 21, 0.35)';
   ctx.fillRect(124, 18, 8, 92);
@@ -120,7 +132,7 @@ export function createRightLaneTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(1, 10);
+  tex.repeat.set(1, 12);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }

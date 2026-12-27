@@ -4,7 +4,7 @@ import {
   CENTER_LANE_CENTER_X,
   CENTER_LANE_MAX_X,
   CENTER_LANE_MIN_X,
-  CRATE_Z,
+  MAX_RIGHT_CRATES,
   DEFENSE_LINE_Z,
   LEFT_BLOCKER_Z,
   LEFT_LANE_CENTER_X,
@@ -16,7 +16,6 @@ import {
   MAX_REINFORCEMENT_TILES,
   MAX_VISUAL_SQUAD_UNITS,
   REINFORCEMENT_TILE_DEPTH,
-  RIGHT_CRATE_SLOT_X,
   RIGHT_LANE_CENTER_X,
   RIGHT_LANE_MAX_X,
   RIGHT_LANE_MIN_X,
@@ -76,6 +75,7 @@ interface EliteVisual {
 }
 
 interface CrateVisual {
+  boundCrateId: number | null;
   group: THREE.Group;
   sideMat: THREE.MeshStandardMaterial;
   faceCanvas: DynamicLabelCanvas;
@@ -190,6 +190,7 @@ export class GameRenderer {
   public readonly scene: THREE.Scene;
   public readonly camera: THREE.PerspectiveCamera;
 
+  private rightConveyorTex: THREE.CanvasTexture;
   private conveyorTex: THREE.CanvasTexture;
   private hazardMat: THREE.MeshStandardMaterial;
 
@@ -214,7 +215,7 @@ export class GameRenderer {
   private gatePool: GateVisual[] = [];
 
   // Right lane two-choice crates + rotating 3D previews
-  private crateVisuals: [CrateVisual, CrateVisual];
+  private cratePool: CrateVisual[];
 
   // Elites pool (small count, each with billboard HP bar)
   private elitePool: EliteVisual[] = [];
@@ -257,8 +258,9 @@ export class GameRenderer {
 
     this.setupLights();
 
-    const { conveyorTex, hazardMat } = this.buildEnvironment();
+    const { conveyorTex, rightConveyorTex, hazardMat } = this.buildEnvironment();
     this.conveyorTex = conveyorTex;
+    this.rightConveyorTex = rightConveyorTex;
     this.hazardMat = hazardMat;
 
     // 1. Squad InstancedMeshes (body + barrel for chunky toy-cannon silhouette)
@@ -425,9 +427,11 @@ export class GameRenderer {
     this.scene.add(this.blockerGroup);
 
     // 8. Right lane two-choice weapon/stat/heal crates
-    this.crateVisuals = [this.buildChoiceCrateVisual(0), this.buildChoiceCrateVisual(1)];
-    this.scene.add(this.crateVisuals[0].group, this.crateVisuals[1].group);
-    this.scene.add(this.crateVisuals[0].focusRing, this.crateVisuals[1].focusRing);
+    this.cratePool = Array.from({ length: MAX_RIGHT_CRATES }, () => {
+      const visual = this.buildChoiceCrateVisual();
+      this.scene.add(visual.group, visual.focusRing);
+      return visual;
+    });
 
     // 9. Elites pool
     for (let i = 0; i < MAX_ELITES_POOL; i++) {
@@ -546,6 +550,7 @@ export class GameRenderer {
     this.elapsedRender += dt;
 
     // 1. Scroll conveyor belt texture
+    this.rightConveyorTex.offset.y = state.rightConveyorOffset * 0.25;
     this.conveyorTex.offset.y = state.conveyorOffset * 0.25;
 
     // 2. Pulse defense hazard line on breach or elite proximity
@@ -600,6 +605,7 @@ export class GameRenderer {
   }
 
   private buildEnvironment(): {
+    rightConveyorTex: THREE.CanvasTexture;
     conveyorTex: THREE.CanvasTexture;
     hazardMat: THREE.MeshStandardMaterial;
   } {
@@ -654,12 +660,13 @@ export class GameRenderer {
     this.scene.add(centerPlane);
 
     // Right Lane (Weapon Bay)
+    const rightConveyorTex = createRightLaneTexture();
     const rightW = RIGHT_LANE_MAX_X - RIGHT_LANE_MIN_X;
     const rightGeo = new THREE.PlaneGeometry(rightW, trackLength);
     rightGeo.rotateX(-Math.PI / 2);
     const rightPlane = new THREE.Mesh(
       rightGeo,
-      new THREE.MeshStandardMaterial({ map: createRightLaneTexture(), roughness: 0.65 }),
+      new THREE.MeshStandardMaterial({ map: rightConveyorTex, roughness: 0.65 }),
     );
     rightPlane.position.set(RIGHT_LANE_CENTER_X, 0.01, trackCenterZ);
     rightPlane.receiveShadow = true;
@@ -714,21 +721,7 @@ export class GameRenderer {
     hazard.receiveShadow = true;
     this.scene.add(hazard);
 
-    // Two side-by-side pedestals under the right-lane choice crates
-    const padGeo = new THREE.BoxGeometry(2.2, 0.12, 2.45);
-    const padMat = new THREE.MeshStandardMaterial({
-      color: 0x4c1d95,
-      emissive: 0x2e1065,
-      roughness: 0.35,
-    });
-    for (const sx of RIGHT_CRATE_SLOT_X) {
-      const pad = new THREE.Mesh(padGeo, padMat);
-      pad.position.set(sx, 0.06, CRATE_Z);
-      pad.receiveShadow = true;
-      this.scene.add(pad);
-    }
-
-    return { conveyorTex, hazardMat };
+    return { conveyorTex, rightConveyorTex, hazardMat };
   }
 
   private buildLeftBlocker(): THREE.Group {
@@ -754,7 +747,7 @@ export class GameRenderer {
     return g;
   }
 
-  private buildChoiceCrateVisual(slotIndex: 0 | 1): CrateVisual {
+  private buildChoiceCrateVisual(): CrateVisual {
     const g = new THREE.Group();
     const faceCanvas = createDynamicLabelCanvas(256, 256);
     const sideMat = new THREE.MeshStandardMaterial({
@@ -782,7 +775,7 @@ export class GameRenderer {
     const previewSlot = new THREE.Group();
     previewSlot.position.set(0, 2.72, 0);
     g.add(previewSlot);
-    g.position.set(RIGHT_CRATE_SLOT_X[slotIndex], 0, CRATE_Z);
+    g.visible = false;
 
     // Glowing floor target-lock ring so player always knows which choice crate is targeted
     const ringGeo = new THREE.RingGeometry(1.18, 1.44, 28);
@@ -795,10 +788,10 @@ export class GameRenderer {
       depthWrite: false,
     });
     const focusRing = new THREE.Mesh(ringGeo, focusRingMat);
-    focusRing.position.set(RIGHT_CRATE_SLOT_X[slotIndex], 0.14, CRATE_Z);
     focusRing.visible = false;
 
     return {
+      boundCrateId: null,
       group: g,
       sideMat,
       faceCanvas,
@@ -1239,10 +1232,20 @@ export class GameRenderer {
   }
 
   private syncRightCrate(state: SimState): void {
-    for (let i = 0; i < 2; i++) {
-      const crate = state.crates[i];
-      const vis = this.crateVisuals[i];
-      const isFocused = state.activeCrateSlot === i && crate.dropY <= 0.6;
+    for (const vis of this.cratePool) {
+      if (vis.boundCrateId !== null && !state.crates.some(c => c.id === vis.boundCrateId)) {
+        vis.boundCrateId = null;
+        vis.group.visible = vis.focusRing.visible = false;
+      }
+    }
+    for (const crate of state.crates) {
+      const vis = this.cratePool.find(v => v.boundCrateId === crate.id)
+        ?? this.cratePool.find(v => v.boundCrateId === null)!;
+      vis.boundCrateId = crate.id;
+      vis.group.visible = true;
+      vis.focusRing.position.set(crate.x, 0.14, crate.z);
+      const isFocused = state.activeCrateId === crate.id && crate.dropY <= 0.6;
+      const i = crate.id;
       const shakeX = crate.shake > 0 ? Math.sin(this.elapsedRender * 70 + i * 2) * crate.shake * 0.18 : 0;
       const focusBoost = isFocused ? 1.04 : 1.0;
       const squash = crate.hitFlash > 0 ? 1.05 : 1.0;
@@ -1276,6 +1279,10 @@ export class GameRenderer {
       const previewKey = `${crate.visualKind}:${crate.overdriveLevel}:${crate.overdriveVariant ?? ''}`;
       if (vis.lastPreviewKey !== previewKey) {
         vis.lastPreviewKey = previewKey;
+        // Preview geometry is local to each model. Materials are shared.
+        vis.previewSlot.traverse(node => {
+          if (node instanceof THREE.Mesh) node.geometry.dispose();
+        });
         vis.previewSlot.clear();
         vis.previewSlot.add(
           buildCratePreviewModel(
@@ -1287,7 +1294,7 @@ export class GameRenderer {
       }
 
       const hpInt = Math.ceil(crate.hp);
-      const faceKey = `${hpInt}:${crate.tag}:${crate.title}:${crate.rewardKind}:${crate.isOverdrive}:${isFocused}`;
+      const faceKey = `${hpInt}:${crate.maxHp}:${crate.tag}:${crate.title}:${crate.rewardKind}:${crate.isOverdrive}:${isFocused}`;
       if (vis.lastFaceKey !== faceKey) {
         vis.lastFaceKey = faceKey;
         drawCrateFace(

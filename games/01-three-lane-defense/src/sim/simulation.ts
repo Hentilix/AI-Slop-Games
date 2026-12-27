@@ -6,7 +6,13 @@ import {
   CENTER_LANE_MIN_X,
   CRATE_HALF_D,
   CRATE_HALF_W,
-  CRATE_Z,
+  MAX_RIGHT_CRATES,
+  RIGHT_CONVEYOR_SPEED,
+  RIGHT_CRATE_EXPIRE_Z,
+  RIGHT_CRATE_INITIAL_FRONT_Z,
+  RIGHT_CRATE_PITCH,
+  RIGHT_CRATE_SHOOTABLE_MIN_Z,
+  RIGHT_CRATE_SPAWN_Z,
   DEFENSE_LINE_Z,
   DESPAWN_Z,
   GATE_HALF_W,
@@ -59,6 +65,8 @@ import type {
   StatBuffKind,
   WeaponCrate,
 } from './types';
+
+type CrateOption = Omit<WeaponCrate, 'id' | 'pairId' | 'z'>;
 
 // Precomputed tight phalanx spiral offsets for up to 24 visible squad units
 // Compact footprint (~1.3 half-width max) so standing in Center Lane doesn't accidentally farm side lanes
@@ -168,6 +176,10 @@ export class GameSimulation {
       this.state.paused = false;
     }
     this.state.phase = 'playing';
+    for (let z = RIGHT_CRATE_INITIAL_FRONT_Z; z >= RIGHT_CRATE_SPAWN_Z; z -= RIGHT_CRATE_PITCH) {
+      const pair = z === RIGHT_CRATE_INITIAL_FRONT_Z ? this.createInitialChoicePair() : this.createNextChoicePair(false);
+      this.enqueuePair(z, pair);
+    }
     // Pre-populate a continuous, tightly packed train of +1 tiles along the entire left conveyor
     const startSpeed = getWaveDef(1).leftTileSpeed;
     for (let z = 6.2; z >= SPAWN_Z; z -= REINFORCEMENT_TILE_PITCH) {
@@ -251,8 +263,8 @@ export class GameSimulation {
       }
     }
 
+    this.updateRightConveyor(dt);
     this.updatePlayer(dt);
-    this.updateCrateDropAndFx(dt);
     this.updateMultiplierGates(dt);
     this.updateWaveSpawning(dt);
     this.updateLeftLane(dt);
@@ -347,7 +359,9 @@ export class GameSimulation {
         rewardCount: 0,
         rewardValue: 1,
       },
-      crates: this.createInitialChoicePair(),
+      crates: [],
+      activeCrateId: null,
+      rightConveyorOffset: 0,
       activeCrateSlot: -1,
       multiplierGates: [],
 
@@ -365,7 +379,14 @@ export class GameSimulation {
     };
   }
 
-  private createInitialChoicePair(): [WeaponCrate, WeaponCrate] {
+  private enqueuePair(z: number, pair: [CrateOption, CrateOption]): void {
+    const pairId = this.nextId++;
+    for (const option of pair) {
+      this.state.crates.push({ ...option, id: this.nextId++, pairId, z });
+    }
+  }
+
+  private createInitialChoicePair(): [CrateOption, CrateOption] {
     // Opening pair is always Rank 1 Weapon A vs Weapon B so players experience branching choices immediately
     const c0 = this.makeWeaponCrate(0, 1, 1.0, false);
     const c1 = this.makeWeaponCrate(1, 2, 1.0, false);
@@ -377,7 +398,7 @@ export class GameSimulation {
     if (weaponRank < MAX_WEAPON_RANK) {
       const band = WEAPON_RANK_BANDS[weaponRank];
       const baseHp = WEAPONS[band[0]].crateHp;
-      const nonWeaponScale = 1 + this.nonWeaponPicksAtRank * 0.28;
+      const nonWeaponScale = 1 + this.nonWeaponPicksAtRank * 0.18;
       return Math.round(baseHp * nonWeaponScale);
     }
     const baseOd = Math.round(
@@ -391,13 +412,12 @@ export class GameSimulation {
     tier: number,
     hpScale: number,
     animateDrop: boolean,
-  ): WeaponCrate {
+  ): CrateOption {
     const def = WEAPONS[tier];
     const hp = Math.max(20, Math.round(def.crateHp * hpScale));
     return {
       slotIndex,
       x: RIGHT_CRATE_SLOT_X[slotIndex],
-      z: CRATE_Z,
       dropY: animateDrop ? 7.5 : 0,
       hp,
       maxHp: hp,
@@ -421,7 +441,7 @@ export class GameSimulation {
     variant: 'blast' | 'pierce',
     hpScale: number,
     animateDrop: boolean,
-  ): WeaponCrate {
+  ): CrateOption {
     const meta = getOverdriveMeta(nextOverdriveLevel + (variant === 'pierce' ? 1 : 0));
     const baseHp = Math.round(
       OVERDRIVE_BASE_CRATE_HP * Math.pow(OVERDRIVE_HP_GROWTH, Math.max(0, nextOverdriveLevel - 1)),
@@ -430,7 +450,6 @@ export class GameSimulation {
     return {
       slotIndex,
       x: RIGHT_CRATE_SLOT_X[slotIndex],
-      z: CRATE_Z,
       dropY: animateDrop ? 7.5 : 0,
       hp,
       maxHp: hp,
@@ -455,13 +474,12 @@ export class GameSimulation {
     stageBaseHp: number,
     wave: number,
     animateDrop: boolean,
-  ): WeaponCrate {
-    const hp = Math.max(35, Math.round(stageBaseHp * 0.74));
+  ): CrateOption {
+    const hp = Math.max(35, Math.round(stageBaseHp * 0.65));
     if (statKind === 'damage') {
       return {
         slotIndex,
         x: RIGHT_CRATE_SLOT_X[slotIndex],
-        z: CRATE_Z,
         dropY: animateDrop ? 7.5 : 0,
         hp,
         maxHp: hp,
@@ -470,10 +488,10 @@ export class GameSimulation {
         isOverdrive: false,
         overdriveLevel: 0,
         statKind: 'damage',
-        statAmount: 0.3,
+        statAmount: 0.35,
         tag: '强化',
-        title: '火力 +30%',
-        subtitle: '全队永久伤害 +30%',
+        title: '火力 +35%',
+        subtitle: '全队永久伤害 +35%',
         accentColor: 0xf59e0b,
         visualKind: 'stat_damage',
         hitFlash: 0,
@@ -484,7 +502,6 @@ export class GameSimulation {
       return {
         slotIndex,
         x: RIGHT_CRATE_SLOT_X[slotIndex],
-        z: CRATE_Z,
         dropY: animateDrop ? 7.5 : 0,
         hp,
         maxHp: hp,
@@ -493,10 +510,10 @@ export class GameSimulation {
         isOverdrive: false,
         overdriveLevel: 0,
         statKind: 'firerate',
-        statAmount: 0.22,
+        statAmount: 0.25,
         tag: '强化',
-        title: '射速 +22%',
-        subtitle: '全队永久射速 +22%',
+        title: '射速 +25%',
+        subtitle: '全队永久射速 +25%',
         accentColor: 0x38bdf8,
         visualKind: 'stat_firerate',
         hitFlash: 0,
@@ -507,10 +524,9 @@ export class GameSimulation {
       return {
         slotIndex,
         x: RIGHT_CRATE_SLOT_X[slotIndex],
-        z: CRATE_Z,
         dropY: animateDrop ? 7.5 : 0,
-        hp: Math.max(40, Math.round(stageBaseHp * 0.78)),
-        maxHp: Math.max(40, Math.round(stageBaseHp * 0.78)),
+        hp,
+        maxHp: hp,
         rewardKind: 'stat',
         targetTier: this.state.weaponTier,
         isOverdrive: false,
@@ -519,7 +535,7 @@ export class GameSimulation {
         statAmount: 1,
         tag: '强化',
         title: '穿透 +1',
-        subtitle: '子弹穿透 +1 · 伤害 +12%',
+        subtitle: '子弹穿透 +1 · 伤害 +15%',
         accentColor: 0x22d3ee,
         visualKind: 'stat_pierce',
         hitFlash: 0,
@@ -527,14 +543,13 @@ export class GameSimulation {
       };
     }
     // squad burst
-    const reinforceAmt = Math.min(36, 10 + wave * 2);
+    const reinforceAmt = Math.min(48, 12 + wave * 3);
     return {
       slotIndex,
       x: RIGHT_CRATE_SLOT_X[slotIndex],
-      z: CRATE_Z,
       dropY: animateDrop ? 7.5 : 0,
-      hp: Math.max(35, Math.round(stageBaseHp * 0.68)),
-      maxHp: Math.max(35, Math.round(stageBaseHp * 0.68)),
+      hp,
+      maxHp: hp,
       rewardKind: 'stat',
       targetTier: this.state.weaponTier,
       isOverdrive: false,
@@ -543,7 +558,7 @@ export class GameSimulation {
       statAmount: reinforceAmt,
       tag: '援军',
       title: `空降 +${reinforceAmt}兵`,
-      subtitle: `立即增援 +${reinforceAmt} 兵 · 伤害 +10%`,
+      subtitle: `立即增援 +${reinforceAmt} 兵 · 伤害 +12%`,
       accentColor: 0x60a5fa,
       visualKind: 'stat_squad',
       hitFlash: 0,
@@ -555,14 +570,13 @@ export class GameSimulation {
     slotIndex: 0 | 1,
     stageBaseHp: number,
     animateDrop: boolean,
-  ): WeaponCrate {
-    const hp = Math.max(30, Math.round(stageBaseHp * 0.6));
+  ): CrateOption {
+    const hp = Math.max(30, Math.round(stageBaseHp * 0.52));
     const healAmount = 4;
     const isFull = this.state.defenseHp >= this.state.maxDefenseHp;
     return {
       slotIndex,
       x: RIGHT_CRATE_SLOT_X[slotIndex],
-      z: CRATE_Z,
       dropY: animateDrop ? 7.5 : 0,
       hp,
       maxHp: hp,
@@ -583,16 +597,15 @@ export class GameSimulation {
 
   private pickDistinctStats(exclude?: StatBuffKind): StatBuffKind {
     const pool: StatBuffKind[] = ['damage', 'firerate', 'pierce', 'squad'].filter(
-      (k) => k !== exclude && !(k === 'firerate' && this.state.fireRateMultiplier >= 2.4),
+      (k) => k !== exclude && !(k === 'firerate' && this.state.fireRateMultiplier >= 2.8),
     ) as StatBuffKind[];
     const idx = Math.floor(this.rng.next() * pool.length);
     return pool[idx] ?? 'damage';
   }
 
-  private createNextChoicePair(animateDrop: boolean): [WeaponCrate, WeaponCrate] {
+  private createNextChoicePair(animateDrop: boolean): [CrateOption, CrateOption] {
     const s = this.state;
     const stageBaseHp = this.getStageBaseCrateHp(s.weaponRank, s.overdriveLevel);
-    const nonWeaponScale = 1 + this.nonWeaponPicksAtRank * 0.28;
     const lowHp = s.defenseHp <= Math.max(6, Math.floor(s.maxDefenseHp * 0.65));
     const injured = s.defenseHp < s.maxDefenseHp;
 
@@ -630,46 +643,19 @@ export class GameSimulation {
     }
     this.lastPairKind = chosen;
 
-    const buildWeaponOption = (slot: 0 | 1, branchIdx: 0 | 1): WeaponCrate => {
-      if (s.weaponRank < MAX_WEAPON_RANK) {
-        const band = WEAPON_RANK_BANDS[s.weaponRank];
-        if (band.length >= 2) {
-          return this.makeWeaponCrate(slot, band[branchIdx], nonWeaponScale, animateDrop);
-        }
-        // Rank 5: Star-Core Nova vs Overdrive Mk.1
-        if (branchIdx === 0) {
-          return this.makeWeaponCrate(slot, band[0], nonWeaponScale, animateDrop);
-        }
-        return this.makeOverdriveCrate(
-          slot,
-          s.overdriveLevel + 1,
-          'pierce',
-          nonWeaponScale * 0.6,
-          animateDrop,
-        );
-      }
-      return this.makeOverdriveCrate(
-        slot,
-        s.overdriveLevel + 1,
-        branchIdx === 0 ? 'blast' : 'pierce',
-        1 + this.nonWeaponPicksAtRank * 0.18,
-        animateDrop,
-      );
-    };
-
-    let left: WeaponCrate;
-    let right: WeaponCrate;
+    let left: CrateOption;
+    let right: CrateOption;
 
     if (chosen === 'weapon_vs_weapon') {
-      left = buildWeaponOption(0, 0);
-      right = buildWeaponOption(1, 1);
+      left = this.buildWeaponOption(0, 0, animateDrop);
+      right = this.buildWeaponOption(1, 1, animateDrop);
     } else if (chosen === 'weapon_vs_stat') {
       const branchIdx = this.rng.next() < 0.5 ? 0 : 1;
-      left = buildWeaponOption(0, branchIdx);
+      left = this.buildWeaponOption(0, branchIdx, animateDrop);
       right = this.makeStatCrate(1, this.pickDistinctStats(), stageBaseHp, s.wave, animateDrop);
     } else if (chosen === 'weapon_vs_heal') {
       const branchIdx = this.rng.next() < 0.5 ? 0 : 1;
-      left = buildWeaponOption(0, branchIdx);
+      left = this.buildWeaponOption(0, branchIdx, animateDrop);
       right = this.makeHealCrate(1, stageBaseHp, animateDrop);
     } else if (chosen === 'stat_vs_stat') {
       const stA = this.pickDistinctStats();
@@ -693,6 +679,35 @@ export class GameSimulation {
     }
 
     return [left, right];
+  }
+
+  private buildWeaponOption(slot: 0 | 1, branchIdx: 0 | 1, animateDrop: boolean): CrateOption {
+    const s = this.state;
+    const nonWeaponScale = 1 + this.nonWeaponPicksAtRank * 0.18;
+    if (s.weaponRank < MAX_WEAPON_RANK) {
+      const band = WEAPON_RANK_BANDS[s.weaponRank];
+      if (band.length >= 2) {
+        return this.makeWeaponCrate(slot, band[branchIdx], nonWeaponScale, animateDrop);
+      }
+      // Rank 5: Star-Core Nova vs Overdrive Mk.1
+      if (branchIdx === 0) {
+        return this.makeWeaponCrate(slot, band[0], nonWeaponScale, animateDrop);
+      }
+      return this.makeOverdriveCrate(
+        slot,
+        s.overdriveLevel + 1,
+        'pierce',
+        nonWeaponScale * 0.6,
+        animateDrop,
+      );
+    }
+    return this.makeOverdriveCrate(
+      slot,
+      s.overdriveLevel + 1,
+      branchIdx === 0 ? 'blast' : 'pierce',
+      nonWeaponScale,
+      animateDrop,
+    );
   }
 
   public rebuildSquadSlots(): void {
@@ -772,6 +787,8 @@ export class GameSimulation {
       s.activeCrateSlot = -1;
     }
 
+    this.lockFrontCrate();
+
     // Sync slot world X smoothly without reallocating
     for (let i = 0; i < s.squadSlots.length; i++) {
       const off = FORMATION_OFFSETS[i];
@@ -782,14 +799,41 @@ export class GameSimulation {
     }
   }
 
-  private updateCrateDropAndFx(dt: number): void {
-    for (let i = 0; i < this.state.crates.length; i++) {
-      const crate = this.state.crates[i];
+  private lockFrontCrate(): void {
+    const s = this.state;
+    s.activeCrateId = null;
+    if (s.activeCrateSlot === -1) return;
+    let frontZ = -Infinity;
+    for (const c of s.crates) {
+      if (c.slotIndex === s.activeCrateSlot && c.hp > 0 && c.z >= RIGHT_CRATE_SHOOTABLE_MIN_Z &&
+          c.z < RIGHT_CRATE_EXPIRE_Z && c.z > frontZ) {
+        frontZ = c.z;
+        s.activeCrateId = c.id;
+      }
+    }
+  }
+
+  private updateRightConveyor(dt: number): void {
+    const s = this.state;
+    s.rightConveyorOffset = (s.rightConveyorOffset + dt * (RIGHT_CONVEYOR_SPEED / 1.125)) % 4;
+    for (let i = s.crates.length - 1; i >= 0; i--) {
+      const crate = s.crates[i];
+      crate.z += RIGHT_CONVEYOR_SPEED * dt;
+      if (crate.z >= RIGHT_CRATE_EXPIRE_Z) {
+        s.events.push({ type: 'crate_dismiss', x: crate.x, z: crate.z, color: 0x94a3b8 });
+        s.crates.splice(i, 1);
+        continue;
+      }
       if (crate.dropY > 0) {
         crate.dropY = Math.max(0, crate.dropY - dt * 28);
       }
       crate.hitFlash = Math.max(0, crate.hitFlash - dt);
       crate.shake = Math.max(0, crate.shake - dt * 6);
+    }
+
+    const tail = s.crates.at(-1);
+    if (s.crates.length + 2 <= MAX_RIGHT_CRATES && (!tail || tail.z >= RIGHT_CRATE_SPAWN_Z + RIGHT_CRATE_PITCH)) {
+      this.enqueuePair(tail ? tail.z - RIGHT_CRATE_PITCH : RIGHT_CRATE_SPAWN_Z, this.createNextChoicePair(true));
     }
 
     const b = this.state.leftBlocker;
@@ -927,7 +971,7 @@ export class GameSimulation {
     // Spawn dense packed mob swarms with pulsing horde surges so the road feels wall-to-wall full
     if (s.waveMobsSpawned < def.mobCount) {
       const baseRate = def.mobCount / Math.max(1, def.duration);
-      const surge = 0.72 + 0.56 * (0.5 + 0.5 * Math.sin(s.waveElapsed * 2.6));
+      const surge = 0.88 + 0.24 * (0.5 + 0.5 * Math.sin(s.waveElapsed * 2.2));
       this.mobSpawnAcc += baseRate * surge * dt;
 
       // Spawn in compact multi-abreast ranks when accumulated >= 1
@@ -935,17 +979,18 @@ export class GameSimulation {
       while (this.mobSpawnAcc >= 1 && s.waveMobsSpawned < def.mobCount && spawnedThisTick < 8) {
         this.mobSpawnAcc -= 1;
         // Spread rank evenly across full lane width with organic jitter
-        const laneFrac = ((s.waveMobsSpawned % 6) + 0.5) / 6;
-        const margin = 0.44;
+        const col = s.waveMobsSpawned % 7;
+        const laneFrac = col / 6;
+        const margin = 0.38;
         const laneSpan = CENTER_LANE_MAX_X - CENTER_LANE_MIN_X - margin * 2;
         const rankX =
-          CENTER_LANE_MIN_X + margin + laneFrac * laneSpan + this.rng.range(-0.32, 0.32);
+          CENTER_LANE_MIN_X + margin + laneFrac * laneSpan + this.rng.range(-0.10, 0.10);
         const clampedX = Math.max(
           CENTER_LANE_MIN_X + margin,
           Math.min(CENTER_LANE_MAX_X - margin, rankX),
         );
         const isHeavy = def.heavyMobRatio > 0 && this.rng.next() < def.heavyMobRatio;
-        const heavyHpMult = isHeavy ? 2.45 + def.mobTier * 0.1 : 1.0;
+        const heavyHpMult = isHeavy ? 2.2 + def.mobTier * 0.1 : 1.0;
         const heavySpeedMult = isHeavy ? 0.91 : 1.0;
         this.spawnEnemy(
           'mob',
@@ -968,8 +1013,7 @@ export class GameSimulation {
         const kind: EnemyKind = isFinalBoss ? 'boss' : 'elite';
         const hp =
           !isFinalBoss && def.vanguardEliteHp ? def.vanguardEliteHp : def.eliteHp;
-        const speed = isFinalBoss ? def.eliteSpeed : def.eliteSpeed * 1.12;
-        this.spawnEnemy(kind, hp, speed);
+        this.spawnEnemy(kind, hp, def.eliteSpeed);
         s.waveElitesSpawned += 1;
         s.waveBannerTimer = 3.2;
         s.events.push({
@@ -1007,9 +1051,9 @@ export class GameSimulation {
         : kind === 'mob'
           ? this.rng.range(CENTER_LANE_MIN_X + margin, CENTER_LANE_MAX_X - margin)
           : this.rng.range(-0.85, 0.85);
-    const z = SPAWN_Z - this.rng.range(0, 1.8);
+    const z = SPAWN_Z - this.rng.range(0, 0.35);
 
-    const hpScale = this.state.mode === 'gates' ? (kind === 'mob' ? 1.65 : 1.55) : 1.0;
+    const hpScale = this.state.mode === 'gates' ? (kind === 'mob' ? 1.5 : 1.45) : 1.0;
     const scaledHp = Math.round(hp * hpScale * 10) / 10;
 
     this.state.enemies.push({
@@ -1143,7 +1187,7 @@ export class GameSimulation {
 
     // Fire-rate scaling from stat buffs + overdrive (capped gently so bullet count stays smooth)
     const overdriveRateScale = s.overdriveLevel > 0 ? Math.min(1.3, 1 + s.overdriveLevel * 0.04) : 1;
-    const effectiveFireRate = weapon.fireRate * Math.min(2.6, s.fireRateMultiplier * overdriveRateScale);
+    const effectiveFireRate = weapon.fireRate * Math.min(2.8, s.fireRateMultiplier * overdriveRateScale);
     s.fireCooldown += 1 / effectiveFireRate;
 
     const damageMult = s.damageMultiplier;
@@ -1165,7 +1209,7 @@ export class GameSimulation {
     const extraPierce = s.bonusPierce + (s.overdriveLevel > 0 ? Math.min(4, Math.floor(s.overdriveLevel / 2)) : 0);
     const extraRadius = s.bonusSplashRadius + (s.overdriveLevel > 0 ? Math.min(0.6, s.overdriveLevel * 0.1) : 0);
     const sizeBoost = Math.min(1.45, 1 + Math.log10(Math.max(1, streamPower)) * 0.22);
-    const focusedCrate = s.activeCrateSlot !== -1 ? s.crates[s.activeCrateSlot] : null;
+    const focusedCrate = s.activeCrateId === null ? null : s.crates.find(c => c.id === s.activeCrateId);
 
     let firedAny = false;
     for (let k = 0; k < streamCount; k++) {
@@ -1245,7 +1289,7 @@ export class GameSimulation {
   private updateBullets(dt: number): void {
     const s = this.state;
     const blocker = s.leftBlocker;
-    const targetCrate = s.activeCrateSlot !== -1 ? s.crates[s.activeCrateSlot] : null;
+    const targetCrate = s.activeCrateId === null ? null : s.crates.find(c => c.id === s.activeCrateId);
 
     for (let i = s.bullets.length - 1; i >= 0; i--) {
       const b = s.bullets[i];
@@ -1341,13 +1385,14 @@ export class GameSimulation {
 
       // 1. Check Right-Lane Focused Choice Crate hit (only hits the chosen crate, zero accidental sibling damage)
       if (
-        targetCrate &&
+        targetCrate && targetCrate.id === s.activeCrateId &&
         targetCrate.dropY <= 0.6 &&
         b.x >= RIGHT_LANE_MIN_X - 0.2 &&
         Math.abs(b.x - targetCrate.x) <= CRATE_HALF_W + b.radius + 0.15 &&
-        Math.abs(b.z - targetCrate.z) <= CRATE_HALF_D + b.radius
+        prevZ >= targetCrate.z - CRATE_HALF_D - b.radius &&
+        b.z <= targetCrate.z + CRATE_HALF_D + b.radius
       ) {
-        this.damageCrate(targetCrate.slotIndex, b.damage, b.x, b.z);
+        this.damageCrate(targetCrate.id, b.damage, b.x, b.z);
         this.removeBulletAt(i);
         continue;
       }
@@ -1417,9 +1462,9 @@ export class GameSimulation {
     }
   }
 
-  private damageCrate(slotIndex: 0 | 1, damage: number, hitX: number, hitZ: number): void {
+  private damageCrate(crateId: number, damage: number, hitX: number, hitZ: number): void {
     const s = this.state;
-    const crate = s.crates[slotIndex];
+    const crate = s.crates.find(c => c.id === crateId)!;
     if (crate.hp <= 0) return;
 
     crate.hp = Math.max(0, crate.hp - damage);
@@ -1437,7 +1482,7 @@ export class GameSimulation {
     }
 
     if (crate.hp <= 0) {
-      const sibling = s.crates[slotIndex === 0 ? 1 : 0];
+      const sibling = s.crates.find(c => c.pairId === crate.pairId && c.id !== crateId)!;
       s.stats.cratesBroken += 1;
       s.hitStopTimer = 0.042;
       s.upgradeGlowTimer = 1.1;
@@ -1478,17 +1523,17 @@ export class GameSimulation {
       } else if (crate.rewardKind === 'stat') {
         this.nonWeaponPicksAtRank += 1;
         if (crate.statKind === 'damage') {
-          s.damageMultiplier = Number((s.damageMultiplier + (crate.statAmount ?? 0.3)).toFixed(3));
+          s.damageMultiplier = Number((s.damageMultiplier + (crate.statAmount ?? 0.35)).toFixed(3));
         } else if (crate.statKind === 'firerate') {
           s.fireRateMultiplier = Number(
-            Math.min(2.6, s.fireRateMultiplier + (crate.statAmount ?? 0.22)).toFixed(3),
+            Math.min(2.8, s.fireRateMultiplier + (crate.statAmount ?? 0.25)).toFixed(3),
           );
         } else if (crate.statKind === 'pierce') {
           s.bonusPierce += crate.statAmount ?? 1;
-          s.damageMultiplier = Number((s.damageMultiplier + 0.12).toFixed(3));
+          s.damageMultiplier = Number((s.damageMultiplier + 0.15).toFixed(3));
         } else if (crate.statKind === 'squad') {
           this.addSquad(crate.statAmount ?? 12);
-          s.damageMultiplier = Number((s.damageMultiplier + 0.1).toFixed(3));
+          s.damageMultiplier = Number((s.damageMultiplier + 0.12).toFixed(3));
         }
         s.events.push({
           type: 'crate_break',
@@ -1535,7 +1580,16 @@ export class GameSimulation {
         color: 0x94a3b8,
       });
 
-      s.crates = this.createNextChoicePair(true);
+      s.crates = s.crates.filter(c => c.pairId !== crate.pairId);
+      if (crate.rewardKind === 'weapon') {
+        for (const c of s.crates) {
+          if (c.rewardKind !== 'weapon' || c.hp !== c.maxHp) continue;
+          const stale = c.isOverdrive ? c.overdriveLevel <= s.overdriveLevel
+            : WEAPONS[c.targetTier].rank <= s.weaponRank;
+          if (stale) Object.assign(c, this.buildWeaponOption(c.slotIndex, c.slotIndex, false));
+        }
+      }
+      this.lockFrontCrate();
     }
   }
 

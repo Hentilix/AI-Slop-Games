@@ -7,6 +7,7 @@ import {
   computeAdaptiveScaling,
   computeBoardPower,
   computePetPower,
+  createEmptyEnhancements,
   ELITE_REVIVE_HP_RATIO,
   ELITE_REVIVE_SPEED_MULT,
   ELITE_REVIVE_TICKS,
@@ -66,6 +67,46 @@ function pointToSegmentDist(
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
+/** Follow dense groups and the boss, moving the strongest unbound defender first. */
+function reposition(sim: GameSimulation, level: ReturnType<typeof getLevelConfig>): void {
+  const s = sim.state;
+  const targets = [...s.enemies.filter(e => e.reviveState !== 'reviving'), ...s.eggs];
+  const claimed = new Set<number>();
+  const covered = new Set<typeof targets[number]>();
+  for (const p of [...s.pets].sort((a, b) => b.tier - a.tier)) {
+    if (p.slotId === null || p.boundTicks) continue;
+    const stats = getPetEffectiveStats(p, false);
+    const reaches = (i: number, e: typeof targets[number]) => {
+      const slot = level.slots[i];
+      return (stats.canCrossElevation || slot.elevation === e.elevation) &&
+        Math.hypot(slot.x - e.x, slot.y - e.y) <= stats.orbitRadius + e.radius;
+    };
+    let best = p.slotId;
+    let max = -Infinity;
+    for (let i = 0; i < level.slots.length; i++) {
+      if (claimed.has(i)) continue;
+      const slot = level.slots[i];
+      if (p.tier === 6 && s.enemies.some(e => e.kind === 'shaman' && e.castCooldownTicks <= 10 &&
+        slot.elevation === e.elevation && Math.hypot(slot.x - e.x, slot.y - e.y) < SHAMAN_CAST_RANGE + 8)) continue;
+      const other = s.pets.find(q => q.slotId === i);
+      if (other && other !== p && (other.boundTicks || other.tier === p.tier)) continue;
+      let score = i === p.slotId ? 0.4 : 0;
+      for (const e of targets) {
+        if (!reaches(i, e)) continue;
+        const priority = !('kind' in e) ? 2 : e.kind === 'boss' ? 100 : e.kind === 'shaman' ? 2 : 1;
+        score += priority * (1 + (e.distance / 600) ** 3) * (covered.has(e) ? 0.3 : 1);
+      }
+      if (score > max) {
+        max = score;
+        best = i;
+      }
+    }
+    if (best !== p.slotId) sim.dispatch({ type: 'drop', petId: p.id, slotId: best });
+    claimed.add(best);
+    for (const e of targets) if (reaches(best, e)) covered.add(e);
+  }
+}
+
 interface PlaythroughOptions {
   evolutionStrategy?: 'safe' | 'mutation';
   maxTicks?: number;
@@ -73,7 +114,6 @@ interface PlaythroughOptions {
   stopAtTier4?: boolean;
   stopAtWave?: number;
   delayDefenseTicks?: number;
-  preferHighMerge?: boolean;
   useSkills?: boolean;
   useEnhance?: boolean;
   reserveCrystals?: number;
@@ -93,6 +133,8 @@ function runPlaythrough(
   events: GameEvent[];
   evolutionTriggered: boolean;
   skillCasts: number;
+  bossSeconds: number;
+  bossProgress: number;
 } {
   const sim = new GameSimulation(levelId, seed);
   const level = getLevelConfig(levelId);
@@ -112,6 +154,11 @@ function runPlaythrough(
   const reserveCrystals = options.reserveCrystals ?? 0;
   let evolutionTriggered = false;
   let skillCasts = 0;
+  let bossTicks = 0;
+  let bossProgress = 0;
+  const result = () => ({
+    sim, events: allEvents, evolutionTriggered, skillCasts, bossSeconds: bossTicks / 60, bossProgress,
+  });
 
   if (delayDefenseTicks > 0 && level.slots.length >= 10) {
     // Move initial pets to back slots initially to allow controlled early damage
@@ -129,6 +176,12 @@ function runPlaythrough(
       break;
     }
 
+    const boss = sim.state.enemies.find(e => e.kind === 'boss');
+    if (boss) {
+      bossTicks++;
+      bossProgress = boss.distance / lenByRoute[boss.routeId];
+    }
+    if (sim.state.pets.some(p => p.tier > 6)) throw new Error('Tier overflow during campaign');
     if (options.stopAtWave !== undefined && sim.state.wave >= options.stopAtWave) {
       break;
     }
@@ -184,15 +237,11 @@ function runPlaythrough(
       ];
       for (const tier of [...byTier.keys()].sort((a, b) => b - a)) {
         const group = byTier.get(tier)!;
-        if (group.length < 2) continue;
+        if (tier >= 6 || group.length < 2) continue;
+        if (tier === 5 && !sim.state.pets.some(p => p.tier >= 3 && p.tier < 5)) continue;
         const onBench = group.filter((p) => p.slotId === null);
         const onBoard = group.filter((p) => p.slotId !== null);
         if (onBoard.length === 0) continue;
-
-        const boardCount = sim.state.pets.filter((p) => p.slotId !== null).length;
-        if (!options.preferHighMerge && onBench.length === 0 && tier === 1 && boardCount <= 4) {
-          continue;
-        }
 
         const sorted = [...onBoard].sort(
           (a, b) => rankList.indexOf(a.slotId!) - rankList.indexOf(b.slotId!),
@@ -200,23 +249,12 @@ function runPlaythrough(
         const target = sorted[0];
         const source = onBench.length > 0 ? onBench[0] : sorted[sorted.length - 1];
         if (source.id !== target.id && target.slotId !== null) {
-          if (!options.preferHighMerge && source.slotId !== null) {
-            const srcElev = level.slots[source.slotId].elevation;
-            const dstElev = level.slots[target.slotId].elevation;
-            if (srcElev !== dstElev) {
-              const countOnSrc = sim.state.pets.filter(
-                (p) => p.slotId !== null && level.slots[p.slotId].elevation === srcElev,
-              ).length;
-              if (countOnSrc <= 1) continue;
-            }
-          }
-
           sim.dispatch({ type: 'drop', petId: source.id, slotId: target.slotId });
           if (sim.state.pendingEvolution !== null) {
             evolutionTriggered = true;
             if (options.stopAtEvolution) {
               allEvents.push(...sim.drainEvents());
-              return { sim, events: allEvents, evolutionTriggered, skillCasts };
+              return result();
             }
             sim.dispatch({ type: 'evolve', choice: evolutionStrategy });
           }
@@ -226,41 +264,11 @@ function runPlaythrough(
 
       if (options.stopAtTier4 && sim.state.pets.some((p) => p.tier >= 4)) {
         allEvents.push(...sim.drainEvents());
-        return { sim, events: allEvents, evolutionTriggered, skillCasts };
+        return result();
       }
 
-      // 3. Position strongest low & high defenders on primary chokes / hairpins
-      const lowActive = sim.state.pets
-        .filter((p) => p.slotId !== null && p.boundTicks === 0 && level.slots[p.slotId].elevation === 0)
-        .sort((a, b) => b.tier - a.tier);
-      if (lowActive[0] && lowActive[0].slotId !== lowOrder[0]) {
-        const occ = sim.state.pets.find((p) => p.slotId === lowOrder[0]);
-        if (!occ || (occ.boundTicks === 0 && occ.tier < lowActive[0].tier)) {
-          sim.dispatch({ type: 'drop', petId: lowActive[0].id, slotId: lowOrder[0] });
-        }
-      }
-      if (lowActive[1] && lowActive[1].slotId !== lowOrder[1]) {
-        const occ = sim.state.pets.find((p) => p.slotId === lowOrder[1]);
-        if (!occ || (occ.boundTicks === 0 && occ.tier < lowActive[1].tier)) {
-          sim.dispatch({ type: 'drop', petId: lowActive[1].id, slotId: lowOrder[1] });
-        }
-      }
-
-      const highActive = sim.state.pets
-        .filter(
-          (p) =>
-            p.slotId !== null &&
-            p.boundTicks === 0 &&
-            level.slots[p.slotId].elevation === 1 &&
-            !canPetCrossElevation(p.tier, p.variant),
-        )
-        .sort((a, b) => b.tier - a.tier);
-      if (highActive[0] && highActive[0].slotId !== highOrder[0]) {
-        const occ = sim.state.pets.find((p) => p.slotId === highOrder[0]);
-        if (!occ || (occ.boundTicks === 0 && occ.tier < highActive[0].tier)) {
-          sim.dispatch({ type: 'drop', petId: highActive[0].id, slotId: highOrder[0] });
-        }
-      }
+      // 3. Move defenders as targets advance, including during the boss fight.
+      reposition(sim, level);
 
       // 4. Enhance highest-tier eligible pet (>= 4) while reserving tactical skill budget
       if (useEnhance && sim.state.phase === 'running') {
@@ -270,7 +278,7 @@ function runPlaythrough(
         if (enhanceable.length > 0) {
           const top = enhanceable[0];
           const cost = getEnhanceCost(top.tier);
-          const minKeep = Math.max(reserveCrystals, useSkills ? 20 : 0);
+          const minKeep = Math.max(reserveCrystals, useSkills ? (sim.state.wave >= 18 ? 64 : sim.state.wave <= 11 ? 20 : 0) : 0);
           if (sim.state.crystals >= cost + minKeep) {
             sim.dispatch({ type: 'enhance', petId: top.id });
           }
@@ -291,7 +299,7 @@ function runPlaythrough(
           ) {
             if (sim.dispatch({ type: 'cast', skill: 'frenzy' })) skillCasts += 1;
           } else if (
-            sim.state.cooldownTicks.meteor === 0 &&
+            boss.hp <= getMeteorDamageForWave(sim.state.wave) && sim.state.cooldownTicks.meteor === 0 &&
             sim.state.crystals >= SKILL_SPECS.meteor.cost + reserveCrystals
           ) {
             if (sim.dispatch({ type: 'cast', skill: 'meteor', target: { x: boss.x, y: boss.y } })) {
@@ -311,7 +319,7 @@ function runPlaythrough(
             if (sim.dispatch({ type: 'cast', skill: 'knockback' })) skillCasts += 1;
           }
         } else if (
-          boundCount > 0 &&
+          boundCount > 0 && sim.state.wave <= 11 &&
           activeShamans.length > 0 &&
           sim.state.cooldownTicks.meteor === 0 &&
           sim.state.crystals >= SKILL_SPECS.meteor.cost + reserveCrystals
@@ -339,8 +347,8 @@ function runPlaythrough(
           ) {
             if (sim.dispatch({ type: 'cast', skill: 'slow' })) skillCasts += 1;
           } else if (
-            sim.state.wave >= 9 &&
-            activeEnemies.length >= 6 &&
+            sim.state.wave >= 9 && sim.state.wave < 18 &&
+            activeEnemies.length >= 4 &&
             sim.state.cooldownTicks.frenzy === 0 &&
             sim.state.crystals >= SKILL_SPECS.frenzy.cost + 24 + reserveCrystals
           ) {
@@ -354,7 +362,7 @@ function runPlaythrough(
     allEvents.push(...sim.drainEvents());
   }
 
-  return { sim, events: allEvents, evolutionTriggered, skillCasts };
+  return result();
 }
 
 describe('1. Determinism, Pause/Evolving Freeze, and Invalid dt Safety', () => {
@@ -445,7 +453,6 @@ describe('2. Forked Dual-Path Elevation Isolation & Floating Cross-Elevation Bre
     // Part A: Put T4 (金狮圣骑) at S9, verify it scores ZERO hits on e=0 lower-route enemies & eggs passing directly under S9!
     const runT4 = runPlaythrough(1, 202601, {
       stopAtTier4: true,
-      preferHighMerge: true,
       useEnhance: false,
       useSkills: false,
     });
@@ -513,7 +520,6 @@ describe('2. Forked Dual-Path Elevation Isolation & Floating Cross-Elevation Bre
     for (let seed = 101; seed < 140 && !verifiedCrossElevation; seed += 1) {
       const runEvo = runPlaythrough(1, seed, {
         stopAtEvolution: true,
-        preferHighMerge: true,
         useEnhance: false,
         useSkills: true,
       });
@@ -647,7 +653,7 @@ describe('2. Forked Dual-Path Elevation Isolation & Floating Cross-Elevation Bre
       sim3.step(SIM_DT);
     }
 
-    // 4. Meteor hits BOTH e=0 and e=1 enemies within 125px simultaneously
+    // 4. Meteor hits BOTH e=0 and e=1 enemies within 110px simultaneously
     const sim4 = new GameSimulation(1, 202605);
     let verifiedMeteorBothElevs = false;
     for (let t = 0; t < 3500; t += 1) {
@@ -693,12 +699,11 @@ describe('3. Vine Shaman Binding Full State Machine & Zero-Deadlock', () => {
     const baseRun = () =>
       runPlaythrough(1, 202610, {
         stopAtWave: 5,
-        preferHighMerge: true,
         useEnhance: false,
         useSkills: false,
       }).sim;
 
-    // Sub-test A: Low-valley (e=0) shaman NEVER binds high-plateau (e=1) tower even when planar distance < 175px
+    // Sub-test A: Low-valley (e=0) shaman NEVER binds high-plateau (e=1) tower even when planar distance < 190px
     const simIso = baseRun();
     // Move all pets onto high plateau slots (S5..S9), placing pets on cliff-edge S8 and S9
     const plateauSlots = [8, 9, 5, 6, 7];
@@ -718,7 +723,7 @@ describe('3. Vine Shaman Binding Full State Machine & Zero-Deadlock', () => {
       simIso.state.pets.filter((p) => p.slotId !== null && level.slots[p.slotId].elevation === 0),
     ).toHaveLength(0);
 
-    let lowShamanCameWithin175OfHighSlot = false;
+    let lowShamanCameWithinRangeOfHighSlot = false;
     let illegalCrossElevBind = false;
     for (let t = 0; t < 2600 && simIso.state.phase === 'running'; t += 1) {
       simIso.step(SIM_DT);
@@ -726,7 +731,7 @@ describe('3. Vine Shaman Binding Full State Machine & Zero-Deadlock', () => {
       const lowShamans = simIso.state.enemies.filter((e) => e.kind === 'shaman' && e.routeId === 'lower');
       for (const s of lowShamans) {
         if (s.elevation === 0 && Math.hypot(s.x - level.slots[8].x, s.y - level.slots[8].y) < SHAMAN_CAST_RANGE) {
-          lowShamanCameWithin175OfHighSlot = true;
+          lowShamanCameWithinRangeOfHighSlot = true;
         }
       }
       for (const ev of evs) {
@@ -738,12 +743,12 @@ describe('3. Vine Shaman Binding Full State Machine & Zero-Deadlock', () => {
         }
       }
     }
-    expect(lowShamanCameWithin175OfHighSlot).toBe(true);
+    expect(lowShamanCameWithinRangeOfHighSlot).toBe(true);
     expect(illegalCrossElevBind).toBe(false);
 
     // Sub-test B: Path (1) caster_killed — verify frozen angle, 0 damage, drop rejection, and immediate unbind on shaman kill
     const simKill = baseRun();
-    // Move any front-fork S0 pet back to S1 (e=0) and S5 pet to S6 (e=1) so W5 shamans live past their 90-tick initial cast delay
+    // Move any front-fork S0 pet back to S1 (e=0) and S5 pet to S6 (e=1) so W5 shamans live past their 45-tick initial cast delay
     const petAt0 = simKill.state.pets.find((p) => p.slotId === 0);
     if (petAt0) {
       const targetLow = !simKill.state.pets.some((p) => p.slotId === 1) ? 1 : 2;
@@ -810,7 +815,7 @@ describe('3. Vine Shaman Binding Full State Machine & Zero-Deadlock', () => {
         if (freeHigh !== undefined) simExp.dispatch({ type: 'drop', petId: p.id, slotId: freeHigh });
       }
     }
-    // Put sole low-valley pet at S1 (138, 278, e=0) so lower shaman survives past 90-tick cast delay, binds S1, and walks > 300 ticks unharmed
+    // Put sole low-valley pet at S1 (138, 278, e=0) so lower shaman survives past 45-tick cast delay, binds S1, and walks > 300 ticks unharmed
     if (petsExp[0].slotId !== 1) {
       simExp.dispatch({ type: 'drop', petId: petsExp[0].id, slotId: 1 });
     }
@@ -878,21 +883,22 @@ describe('3. Vine Shaman Binding Full State Machine & Zero-Deadlock', () => {
 });
 
 describe('4. Reviving Elite State Machine & Anti-Double-Accounting', () => {
-  test('first 0 HP triggers 48-tick invulnerable stasis (immune to blades/meteor/knockback), revives at 55% HP & 1.18x speed, and awards 3 crystals ONLY on true kill', () => {
+  test('first 0 HP triggers 48-tick invulnerable stasis (immune to blades/meteor/knockback), revives at 60% HP & 1.25x speed, and awards 2 crystals ONLY on true kill', () => {
     const run = runPlaythrough(1, 202601, {
-      stopAtWave: 6,
+      stopAtWave: 4,
       useEnhance: true,
       useSkills: true,
       reserveCrystals: 36,
     });
     const sim = run.sim;
-    expect(sim.state.wave).toBe(6);
+    expect(sim.state.wave).toBe(4);
 
     let revivingId: number | null = null;
     let eliteMaxHp = 0;
     let eliteBaseSpeed = 0;
 
     for (let t = 0; t < 4000 && sim.state.phase === 'running'; t += 1) {
+      reposition(sim, getLevelConfig(1));
       const eliteBefore = sim.state.enemies.find((e) => e.kind === 'elite');
       if (eliteBefore && eliteBaseSpeed === 0) {
         eliteMaxHp = eliteBefore.maxHp;
@@ -968,19 +974,20 @@ describe('4. Reviving Elite State Machine & Anti-Double-Accounting', () => {
     expect(elite.hp).toBe(Math.round(eliteMaxHp * ELITE_REVIVE_HP_RATIO));
     expect(elite.speed).toBe(Math.round(eliteBaseSpeed * ELITE_REVIVE_SPEED_MULT));
 
-    // Continue until true death -> exactly 1 enemyKilled with reward === 3
+    // Continue until true death -> exactly 1 enemyKilled with reward === 2
     let eliteKillEvents = 0;
     for (let t = 0; t < 2500 && sim.state.phase === 'running'; t += 1) {
       const crystalsBefore = sim.state.crystals;
       const killsBefore = sim.state.kills;
       sim.step(SIM_DT);
       const evs = sim.drainEvents();
+      reposition(sim, getLevelConfig(1));
       const killed = evs.filter((e) => e.type === 'enemyKilled' && e.enemyId === revivingId);
       if (killed.length > 0) {
         expect(killed).toHaveLength(1);
         const kEv = killed[0];
         if (kEv.type === 'enemyKilled') {
-          expect(kEv.reward).toBe(3);
+          expect(kEv.reward).toBe(2);
         }
         const extraRewards = evs.reduce(
           (sum, e) =>
@@ -991,7 +998,7 @@ describe('4. Reviving Elite State Machine & Anti-Double-Accounting', () => {
           0,
         );
         const extraKills = evs.filter((e) => e.type === 'enemyKilled' && e.enemyId !== revivingId).length;
-        expect(sim.state.crystals).toBe(crystalsBefore + 3 + extraRewards);
+        expect(sim.state.crystals).toBe(crystalsBefore + 2 + extraRewards);
         expect(sim.state.kills).toBe(killsBefore + 1 + extraKills);
         eliteKillEvents += 1;
         break;
@@ -1002,12 +1009,43 @@ describe('4. Reviving Elite State Machine & Anti-Double-Accounting', () => {
 });
 
 describe('5. Tightened Economy Ledger, Adaptive Scaling, and Egg Pacing Floor', () => {
+  test('all waves and bosses scale up as base HP and starting crystals decrease', () => {
+    expect(LEVEL_LIST.map(l => l.baseMaxHp)).toEqual([10, 8, 6]);
+    expect(LEVEL_LIST.map(l => l.startingCrystals)).toEqual([10, 8, 6]);
+    expect(LEVEL_LIST.map(l => l.eggSpeed)).toEqual([48, 52, 55]);
+    const [first, second, third] = LEVEL_LIST;
+    expect(first.waves[0].groups[0]).toMatchObject({
+      count: 1, route: 'lower', spec: { kind: 'shield', speed: 26, maxHp: 135, armor: 2, baseDamage: 2 },
+    });
+    expect(first.waves[3].groups[0].spec).toMatchObject({ kind: 'elite', maxHp: 340, canRevive: true });
+    for (const [easy, hard] of [[first, second], [second, third]]) {
+      const specs = (l: typeof first) => [...l.waves.flatMap(w => w.groups.map(g => g.spec)), l.boss];
+      const harder = specs(hard);
+      specs(easy).forEach((spec, i) => {
+        expect(harder[i].kind).toBe(spec.kind);
+        expect(harder[i].maxHp).toBeGreaterThan(spec.maxHp);
+        expect(harder[i].speed).toBeGreaterThan(spec.speed);
+        expect(harder[i].armor).toBeGreaterThan(spec.armor);
+      });
+    }
+  });
+
+  test('fractional board gains always increase net power, even at armor and scaling boundaries', () => {
+    let last = 0;
+    for (let i = 950; i <= 3650; i++) {
+      const board = i / 100;
+      const net = board / computeAdaptiveScaling(board, 10).hpScale;
+      expect(net).toBeGreaterThan(last);
+      last = net;
+    }
+  });
+
   test('computeAdaptiveScaling matches sublinear curve & cap, and merging/enhancing strictly improves net kill efficiency', () => {
     expect(computeAdaptiveScaling(2.0, 2.0)).toEqual({ hpScale: 1, armorBonus: 0 });
     expect(computeAdaptiveScaling(1.0, 2.0)).toEqual({ hpScale: 1, armorBonus: 0 });
-    expect(computeAdaptiveScaling(15.0, 10.0)).toEqual({ hpScale: 1.23, armorBonus: 0 });
-    expect(computeAdaptiveScaling(20.0, 10.0)).toEqual({ hpScale: 1.45, armorBonus: 1 });
-    expect(computeAdaptiveScaling(40.0, 10.0)).toEqual({ hpScale: 1.8, armorBonus: 3 });
+    expect(computeAdaptiveScaling(15.0, 10.0)).toEqual({ hpScale: 1.275, armorBonus: 1 });
+    expect(computeAdaptiveScaling(20.0, 10.0)).toEqual({ hpScale: 1.55, armorBonus: 2 });
+    expect(computeAdaptiveScaling(40.0, 10.0)).toEqual({ hpScale: 2.4, armorBonus: 7 });
 
     const s1 = computeAdaptiveScaling(10, 10).hpScale;
     const s2 = computeAdaptiveScaling(20, 10).hpScale;
@@ -1024,11 +1062,11 @@ describe('5. Tightened Economy Ledger, Adaptive Scaling, and Egg Pacing Floor', 
 
   test('all levels enforce 20 waves, hand-painted maps, geometry clearances, eggIntervalTicks >= 300, steepened egg HP, and >= 1200 ticks for 4 eggs in W20', () => {
     expect(getEggHpForWave(1)).toBe(42);
-    expect(getEggHpForWave(4)).toBe(102);
-    expect(getEggHpForWave(8)).toBe(262);
-    expect(getEggHpForWave(12)).toBe(582);
-    expect(getEggHpForWave(16)).toBe(1254);
-    expect(getEggHpForWave(20)).toBe(2470);
+    expect(getEggHpForWave(4)).toBe(127);
+    expect(getEggHpForWave(8)).toBe(387);
+    expect(getEggHpForWave(12)).toBe(855);
+    expect(getEggHpForWave(16)).toBe(1659);
+    expect(getEggHpForWave(20)).toBe(2927);
 
     for (const lvl of LEVEL_LIST) {
       expect(lvl.waves.length).toBe(20);
@@ -1101,7 +1139,7 @@ describe('5. Tightened Economy Ledger, Adaptive Scaling, and Egg Pacing Floor', 
     expect(elapsedTicksForFourEggs).toBeGreaterThanOrEqual(1200);
   });
 
-  test('L1 economy ledger: normal kills=0, elite=3, boss=10, 20 exact waveCleared bounties (W1-10=20, W11-20=25), full clear totalCrystalsEarned === 598', () => {
+  test('L1 economy ledger: normal kills=0, elite=2, boss=10, 20 exact waveCleared bounties (W1-10=14, W11-20=18), full clear totalCrystalsEarned in [400,450]', () => {
     const { sim, events } = runPlaythrough(1, 202601, { evolutionStrategy: 'safe' });
     expect(sim.state.phase).toBe('won');
     expect(sim.state.baseHp).toBe(sim.state.maxBaseHp);
@@ -1120,7 +1158,7 @@ describe('5. Tightened Economy Ledger, Adaptive Scaling, and Egg Pacing Floor', 
           expect(ev.reward).toBe(10);
         } else if (ev.kind === 'elite') {
           eliteKills += 1;
-          expect(ev.reward).toBe(3);
+          expect(ev.reward).toBe(2);
         } else {
           normalKills += 1;
           expect(ev.reward).toBe(0);
@@ -1136,20 +1174,24 @@ describe('5. Tightened Economy Ledger, Adaptive Scaling, and Egg Pacing Floor', 
     expect(clearedWaves).toHaveLength(20);
     expect(new Set(clearedWaves.map((w) => w.wave)).size).toBe(20);
     for (const cw of clearedWaves) {
-      expect(cw.reward).toBe(cw.wave <= 10 ? 20 : 25);
+      expect(cw.reward).toBe(cw.wave <= 10 ? 14 : 18);
     }
 
     expect(eliteKills).toBe(46);
     expect(bossKills).toBe(1);
-    expect(normalKills).toBe(481);
-    expect(sim.state.totalCrystalsEarned).toBe(598);
+    expect(normalKills).toBe(416);
+    expect(sim.state.totalCrystalsEarned).toBe(422);
+    expect(sim.state.totalCrystalsEarned).toBe(320 + eliteKills * 2 + 10);
+    expect(sim.state.totalCrystalsEarned).toBeGreaterThanOrEqual(400);
+    expect(sim.state.totalCrystalsEarned).toBeLessThanOrEqual(450);
+    expect(sim.state.crystals).toBeLessThanOrEqual(100);
     expect(critHits).toBeGreaterThan(0);
     expect(nonCritHits).toBeGreaterThan(0);
   });
 });
 
 describe('6. Dual-Route Pet Eggs, Same-Frame Precedence, and Anti-Exploit Swept Blade Collision', () => {
-  test('eggs split deterministically lower/upper, hatch into empty slots first then bench, and miss harmlessly with 0 base HP loss', () => {
+  test('eggs split deterministically lower/upper, hatch directly to bench, and miss harmlessly with 0 base HP loss', () => {
     const simMiss = new GameSimulation(1, 2222);
     const level = getLevelConfig(1);
     expect(simMiss.state.pets.map((p) => p.slotId)).toEqual(level.initialSlots);
@@ -1193,21 +1235,14 @@ describe('6. Dual-Route Pet Eggs, Same-Frame Precedence, and Anti-Exploit Swept 
     expect(observedMiss).toBe(true);
     expect(secondEggRoute).toBe('upper');
 
-    // Hatching fills all 10 empty slots first, then overflows onto bench (slotId === null)
+    // Even with empty slots, new pets must wait for deployment.
     const simBench = new GameSimulation(1, 3333);
     let benchEggPetId: number | null = null;
     for (let t = 0; t < 12000 && simBench.state.phase === 'running'; t += 1) {
-      // Cast defensive skills without merging so all 10 slots fill cleanly from hatched eggs
-      if (t % 30 === 0 && simBench.state.enemies.length >= 3) {
-        if (simBench.state.cooldownTicks.frenzy === 0 && simBench.state.crystals >= SKILL_SPECS.frenzy.cost) {
-          simBench.dispatch({ type: 'cast', skill: 'frenzy' });
-        } else if (simBench.state.cooldownTicks.knockback === 0 && simBench.state.crystals >= SKILL_SPECS.knockback.cost) {
-          simBench.dispatch({ type: 'cast', skill: 'knockback' });
-        }
-      }
       simBench.step(SIM_DT);
       for (const ev of simBench.drainEvents()) {
-        if (ev.type === 'eggHatched' && ev.slotId === null) {
+        if (ev.type === 'eggHatched') {
+          expect(ev.slotId).toBeNull();
           benchEggPetId = ev.petId;
           break;
         }
@@ -1217,7 +1252,7 @@ describe('6. Dual-Route Pet Eggs, Same-Frame Precedence, and Anti-Exploit Swept 
     expect(benchEggPetId).not.toBeNull();
     const benchPet = simBench.state.pets.find((p) => p.id === benchEggPetId)!;
     expect(benchPet.slotId).toBeNull();
-    expect(simBench.state.pets.filter((p) => p.slotId !== null).length).toBe(level.slots.length);
+    expect(simBench.state.pets.filter((p) => p.slotId !== null).length).toBe(level.initialSlots.length);
   });
 
   test('same-frame egg break vs castle arrival settles ONLY eggHatched and never eggMissed', () => {
@@ -1355,7 +1390,8 @@ describe('6. Dual-Route Pet Eggs, Same-Frame Precedence, and Anti-Exploit Swept 
     const hit = events.find((e) => e.type === 'bladeHit' && e.targetKind === 'enemy' && e.targetId === pinnedId);
     expect(hit).toBeDefined();
     if (hit && hit.type === 'bladeHit') {
-      const expected = hit.isCrit ? Math.round(spec.baseDamage * BASE_CRIT_MULTIPLIER) : spec.baseDamage;
+      const damage = spec.baseDamage - 2; // W1 shield armor
+      const expected = hit.isCrit ? Math.round(damage * BASE_CRIT_MULTIPLIER) : damage;
       expect(hit.damage).toBe(expected);
       expect(simLeap.state.enemies.find((e) => e.id === pinnedId)!.hp).toBe(hpBefore - expected);
     }
@@ -1363,15 +1399,77 @@ describe('6. Dual-Route Pet Eggs, Same-Frame Precedence, and Anti-Exploit Swept 
 });
 
 describe('7. Tier 4+ Enhancement, 4+4 Evolution Inheritance, and Species Naming', () => {
+  // Isolated unit fixtures only. Campaign runs above never seed pets or edit simulation state.
+  test('T6 pairs swap instead of evolving, even with capped affixes', () => {
+    const sim = new GameSimulation(1, 1);
+    const maxed = { attackBonus: 0.9, speedBonus: 0.6, critChanceBonus: 0.5, critMultiplierBonus: 1.2, totalSuccesses: 8 };
+    const a = sim['createPet'](6, 1, 1.5, 'mutation', { ...maxed });
+    const b = sim['createPet'](6, 2, 1, 'safe', createEmptyEnhancements());
+    expect(sim.dispatch({ type: 'drop', petId: a.id, slotId: 2 })).toBe(true);
+    expect(sim.drainEvents()).toContainEqual({ type: 'petSwapped', petIdA: a.id, petIdB: b.id });
+    expect([a.slotId, b.slotId]).toEqual([2, 1]);
+    expect(sim.state.pendingEvolution).toBeNull();
+    expect(getPetTierSpec(7)).toEqual(getPetTierSpec(6));
+    const stats = getPetEffectiveStats(a, false);
+    expect(stats).toMatchObject({ damage: 399, critChance: 0.55, critMultiplier: 2.7, bladeCount: 6 });
+    const dps = stats.damage * stats.angularSpeed * stats.bladeCount *
+      (1 + stats.critChance * (stats.critMultiplier - 1)) / (2 * Math.PI);
+    expect(dps).toBeLessThan(6100);
+    expect(computePetPower(a)).toBeCloseTo(62 * 1.15 * 1.5 * 1.9 * 1.6 * 1.935 / 1.025, 8);
+  });
+
+  test('affix rolls and evolution cap each stat, preserve a sole parent and halve the smaller bonus', () => {
+    const sim = new GameSimulation(1, 1);
+    const full = { attackBonus: 0.9, speedBonus: 0.6, critChanceBonus: 0.5, critMultiplierBonus: 1.2, totalSuccesses: 8 };
+    const near = { attackBonus: 0.8, speedBonus: 0.55, critChanceBonus: 0.46, critMultiplierBonus: 1.1, totalSuccesses: 7 };
+    const rolled = { ...near };
+    for (const stat of ['attack', 'speed', 'critChance', 'critMultiplier'] as const) {
+      sim['applyEnhanceAffix'](rolled, stat, 0.12);
+    }
+    expect(rolled).toEqual({ ...full, totalSuccesses: 7 });
+    const minor = { attackBonus: 0.1, speedBonus: 0.2, critChanceBonus: 0.05, critMultiplierBonus: 0, totalSuccesses: 3 };
+    const major = { attackBonus: 0.2, speedBonus: 0.1, critChanceBonus: 0, critMultiplierBonus: 0.3, totalSuccesses: 4 };
+    for (const [left, right, expected] of [
+      [near, near, full],
+      [major, createEmptyEnhancements(), major],
+      [minor, major, { ...major, attackBonus: 0.25, speedBonus: 0.25, critChanceBonus: 0.05, totalSuccesses: 6 }],
+    ]) {
+      const pair = new GameSimulation(1, 1);
+      const a = pair['createPet'](5, 1, 1, 'safe', left);
+      pair['createPet'](5, 2, 1, 'safe', right);
+      expect(pair.dispatch({ type: 'drop', petId: a.id, slotId: 2 })).toBe(true);
+      expect(pair.dispatch({ type: 'evolve', choice: 'safe' })).toBe(true);
+      expect(pair.state.pets.find(p => p.slotId === 2)!.enhancements).toEqual(expected);
+    }
+  });
+
+  test('failed T5 mutation drops two tiers, halves each stronger affix and refunds eight', () => {
+    const sim = new GameSimulation(1, 1);
+    const a = sim['createPet'](5, 1, 1, 'safe', {
+      attackBonus: 0.31, speedBonus: 0.08, critChanceBonus: 0.11, critMultiplierBonus: 0, totalSuccesses: 5,
+    });
+    sim['createPet'](5, 2, 1, 'safe', {
+      attackBonus: 0.15, speedBonus: 0.2, critChanceBonus: 0, critMultiplierBonus: 0.3, totalSuccesses: 3,
+    });
+    expect(sim.dispatch({ type: 'drop', petId: a.id, slotId: 2 })).toBe(true);
+    expect(sim.dispatch({ type: 'evolve', choice: 'mutation' })).toBe(true);
+    expect(sim.state.crystals).toBe(18);
+    expect(sim.state.pets.find(p => p.slotId === 2)).toMatchObject({
+      tier: 3, enhancements: {
+        attackBonus: 0.155, speedBonus: 0.1, critChanceBonus: 0.055, critMultiplierBonus: 0.15, totalSuccesses: 2,
+      },
+    });
+  });
+
   test('pure enhancement formulas and v3 species names match contract', () => {
     expect(getEnhanceSuccessRate(3)).toBe(0);
-    expect(getEnhanceSuccessRate(4)).toBe(0.9);
-    expect(getEnhanceSuccessRate(5)).toBe(0.8);
-    expect(getEnhanceSuccessRate(6)).toBe(0.7);
-    expect(getEnhanceSuccessRate(10)).toBe(0.3);
-    expect(getEnhanceCost(4)).toBe(14);
-    expect(getEnhanceCost(5)).toBe(18);
-    expect(getEnhanceCost(6)).toBe(22);
+    expect(getEnhanceSuccessRate(4)).toBe(0.85);
+    expect(getEnhanceSuccessRate(5)).toBe(0.7);
+    expect(getEnhanceSuccessRate(6)).toBe(0.55);
+    expect(getEnhanceSuccessRate(10)).toBe(0.35);
+    expect(getEnhanceCost(4)).toBe(16);
+    expect(getEnhanceCost(5)).toBe(22);
+    expect(getEnhanceCost(6)).toBe(28);
 
     expect(getPetTierSpec(1).name).toBe('橡果剑鼠');
     expect(getPetTierSpec(2).name).toBe('翠羽游狐');
@@ -1415,7 +1513,6 @@ describe('7. Tier 4+ Enhancement, 4+4 Evolution Inheritance, and Species Naming'
     ) {
       const run = runPlaythrough(1, seed, {
         stopAtTier4: true,
-        preferHighMerge: true,
         useEnhance: false,
         useSkills: false,
       });
@@ -1482,8 +1579,8 @@ describe('7. Tier 4+ Enhancement, 4+4 Evolution Inheritance, and Species Naming'
     expect(observedCapAndIndependence).toBe(true);
   });
 
-  test('4+4 evolution freezes during modal, follows 75->65->55->50->50 ladder, and inherits enhancements across safe/mutation_success/mutation_fail', () => {
-    const expectedChances = [0.75, 0.65, 0.55, 0.5, 0.5];
+  test('4+4 evolution freezes during modal, follows 55->45->35->35->35 ladder, and inherits enhancements across safe/mutation_success/mutation_fail', () => {
+    const expectedChances = [0.55, 0.45, 0.35, 0.35, 0.35];
     expectedChances.forEach((threshold, n) => {
       expect(getMutationChance(n)).toBe(threshold);
       expect(isMutationSuccess(threshold - 1e-6, n)).toBe(true);
@@ -1497,7 +1594,6 @@ describe('7. Tier 4+ Enhancement, 4+4 Evolution Inheritance, and Species Naming'
     for (let seed = 100; seed < 170 && (!verifiedSafe || !verifiedMutSuccess || !verifiedMutFail); seed += 1) {
       const run = runPlaythrough(1, seed, {
         stopAtEvolution: true,
-        preferHighMerge: true,
         useEnhance: true,
         useSkills: true,
       });
@@ -1507,8 +1603,10 @@ describe('7. Tier 4+ Enhancement, 4+4 Evolution Inheritance, and Species Naming'
       const pending = sim.state.pendingEvolution;
       const src = sim.state.pets.find((p) => p.id === pending.sourcePetId)!;
       const dst = sim.state.pets.find((p) => p.id === pending.targetPetId)!;
-      const expectedTotalSuccesses = src.enhancements.totalSuccesses + dst.enhancements.totalSuccesses;
-      const expectedAtkBonus = Number((src.enhancements.attackBonus + dst.enhancements.attackBonus).toFixed(4));
+      const [weak, strong] = [src.enhancements.totalSuccesses, dst.enhancements.totalSuccesses].sort((a, b) => a - b);
+      const expectedTotalSuccesses = strong + Math.ceil(weak / 2);
+      const [minor, major] = [src.enhancements.attackBonus, dst.enhancements.attackBonus].sort((a, b) => a - b);
+      const expectedAtkBonus = Number((major + minor / 2).toFixed(4));
       if (expectedTotalSuccesses === 0) continue;
 
       if (!verifiedSafe) {
@@ -1533,15 +1631,18 @@ describe('7. Tier 4+ Enhancement, 4+4 Evolution Inheritance, and Species Naming'
       const ev = sim.drainEvents().find((e) => e.type === 'evolutionResolved');
       const resultPet = sim.state.pets.find((p) => p.slotId === pending.slotId)!;
       expect(resultPet.enhanceCountAtTier).toBe(0);
-      expect(resultPet.enhancements.totalSuccesses).toBe(expectedTotalSuccesses);
+
 
       if (ev && ev.type === 'evolutionResolved' && ev.outcome === 'mutation_success') {
+        expect(resultPet.enhancements.totalSuccesses).toBe(expectedTotalSuccesses);
         expect(resultPet.tier).toBe(5);
         expect(resultPet.attackMultiplier).toBe(1.5);
         expect(canPetCrossElevation(resultPet.tier, resultPet.variant)).toBe(true);
         verifiedMutSuccess = true;
       } else if (ev && ev.type === 'evolutionResolved' && ev.outcome === 'mutation_fail') {
-        expect(resultPet.tier).toBe(3);
+        expect(resultPet.enhancements.totalSuccesses).toBe(Math.floor(strong / 2));
+        expect(resultPet.enhancements.attackBonus).toBeCloseTo(major / 2, 4);
+        expect(resultPet.tier).toBe(2);
         expect(ev.refund).toBe(MUTATION_FAIL_REFUND);
         expect(sim.state.crystals).toBe(crystalsBefore + MUTATION_FAIL_REFUND);
         verifiedMutFail = true;
@@ -1556,13 +1657,14 @@ describe('7. Tier 4+ Enhancement, 4+4 Evolution Inheritance, and Species Naming'
 
 describe('8. Skills Boundary, Three-Level 20-Wave Playability, Boss Wait, and Star Thresholds', () => {
   test('skills enforce wave-scaled meteor damage, integer tick durations, egg immunity, meteor OOB rejection, and immediate meteor Boss victory', () => {
-    expect(getMeteorDamageForWave(1)).toBe(200);
-    expect(getMeteorDamageForWave(5)).toBe(400);
-    expect(getMeteorDamageForWave(10)).toBe(650);
-    expect(getMeteorDamageForWave(15)).toBe(900);
-    expect(getMeteorDamageForWave(20)).toBe(1150);
+    expect(getMeteorDamageForWave(1)).toBe(160);
+    expect(getMeteorDamageForWave(5)).toBe(300);
+    expect(getMeteorDamageForWave(10)).toBe(475);
+    expect(getMeteorDamageForWave(15)).toBe(650);
+    expect(getMeteorDamageForWave(20)).toBe(825);
 
-    const sim = new GameSimulation(3, 7070);
+    const sim = runPlaythrough(3, 7070, { stopAtWave: 3, useSkills: false }).sim;
+    expect(sim.state.crystals).toBeGreaterThanOrEqual(SKILL_SPECS.meteor.cost);
     const beforeInvalid = snapshot(sim);
     for (const bad of [
       { x: 300, y: 800 },
@@ -1575,20 +1677,18 @@ describe('8. Skills Boundary, Three-Level 20-Wave Playability, Boss Wait, and St
     }
     expect(snapshot(sim)).toBe(beforeInvalid);
 
-    sim.dispatch({ type: 'drop', petId: sim.state.pets[0].id, slotId: 3 });
-    sim.dispatch({ type: 'drop', petId: sim.state.pets[1].id, slotId: 9 });
-    for (let t = 0; t < 260; t += 1) sim.step(SIM_DT);
+    for (let t = 0; t < 650 && !sim.state.eggs.length; t++) sim.step(SIM_DT);
     const egg = sim.state.eggs[0];
     expect(egg).toBeDefined();
     const eggHpBefore = egg.hp;
     expect(sim.dispatch({ type: 'cast', skill: 'meteor', target: { x: egg.x, y: egg.y } })).toBe(true);
     expect(sim.state.eggs.find((g) => g.id === egg.id)!.hp).toBe(eggHpBefore);
 
-    // Verify exact 360-tick slow and 900-tick frenzy durations
-    const simTimers = new GameSimulation(3, 7071);
-    simTimers.dispatch({ type: 'drop', petId: simTimers.state.pets[0].id, slotId: 3 });
-    simTimers.dispatch({ type: 'drop', petId: simTimers.state.pets[1].id, slotId: 9 });
-    for (let t = 0; t < 240; t += 1) simTimers.step(SIM_DT);
+    // Wait for earned crystals and simultaneous egg/enemy targets.
+    const simTimers = runPlaythrough(3, 7071, { stopAtWave: 3, useSkills: false }).sim;
+    for (let t = 0; t < 650 && (!simTimers.state.eggs.length || !simTimers.state.enemies.length); t++) {
+      simTimers.step(SIM_DT);
+    }
     const e0 = simTimers.state.enemies[0];
     const g0 = simTimers.state.eggs[0];
     expect(simTimers.dispatch({ type: 'cast', skill: 'slow' })).toBe(true);
@@ -1600,9 +1700,9 @@ describe('8. Skills Boundary, Three-Level 20-Wave Playability, Boss Wait, and St
     for (let t = 2; t <= SLOW_DURATION_TICKS; t += 1) simTimers.step(SIM_DT);
     expect(simTimers.state.activeEffects.slowTicks).toBe(0);
 
-    // Frenzy exact 900 ticks
+    // Frenzy exact 480 ticks
     const simFrenzy = new GameSimulation(1, 7072);
-    for (let t = 0; t < 1800 && simFrenzy.state.crystals < 20; t += 1) {
+    for (let t = 0; t < 3600 && simFrenzy.state.crystals < 24; t += 1) {
       simFrenzy.step(SIM_DT);
       simFrenzy.drainEvents();
     }
@@ -1617,7 +1717,7 @@ describe('8. Skills Boundary, Three-Level 20-Wave Playability, Boss Wait, and St
       evolutionStrategy: 'safe',
       useEnhance: true,
       useSkills: true,
-      reserveCrystals: 18,
+      reserveCrystals: 20,
     });
     const simBoss = runPreBoss.sim;
     let finishedWithMeteor = false;
@@ -1643,7 +1743,8 @@ describe('8. Skills Boundary, Three-Level 20-Wave Playability, Boss Wait, and St
         finishedWithMeteor = true;
         break;
       }
-      if (t % 20 === 0) {
+      if (t % 10 === 0) {
+        reposition(simBoss, getLevelConfig(1));
         for (const p of simBoss.state.pets) {
           if (p.slotId === null) {
             for (let s = 0; s < 10; s += 1) {
@@ -1654,7 +1755,7 @@ describe('8. Skills Boundary, Three-Level 20-Wave Playability, Boss Wait, and St
             }
           }
         }
-        if (boss && simBoss.state.cooldownTicks.frenzy === 0 && simBoss.state.crystals >= 38) {
+        if (boss && simBoss.state.cooldownTicks.frenzy === 0 && simBoss.state.crystals >= 44) {
           simBoss.dispatch({ type: 'cast', skill: 'frenzy' });
         }
       }
@@ -1664,7 +1765,7 @@ describe('8. Skills Boundary, Three-Level 20-Wave Playability, Boss Wait, and St
     expect(finishedWithMeteor).toBe(true);
   });
 
-  test('L1 idle run ALWAYS loses; L1 multi-seed, L2, and L3 (20 waves + Boss) all win via pure dispatch()', () => {
+  test('L1 idle loses by W4 and merging without enhancements or skills cannot win', () => {
     const idleSim = new GameSimulation(1, 202601);
     for (let t = 0; t < 24000; t += 1) {
       if (idleSim.state.phase === 'won' || idleSim.state.phase === 'lost') break;
@@ -1674,31 +1775,32 @@ describe('8. Skills Boundary, Three-Level 20-Wave Playability, Boss Wait, and St
     expect(idleSim.state.phase).toBe('lost');
     expect(idleSim.state.baseHp).toBe(0);
     expect(idleSim.state.stars).toBe(0);
+    expect(idleSim.state.wave).toBeLessThanOrEqual(4);
+    expect(idleSim.state.tick).toBeLessThanOrEqual(5400);
+    const plain = runPlaythrough(1, 202601, { useSkills: false, useEnhance: false });
+    expect(plain.sim.state.phase).toBe('lost');
 
-    for (const seed of [202601, 202602, 202603]) {
-      const { sim, events } = runPlaythrough(1, seed, { evolutionStrategy: 'safe' });
-      expect(sim.state.phase).toBe('won');
-      expect(sim.state.wave).toBe(20);
-      expect(sim.state.bossSpawned).toBe(true);
-      expect(sim.state.bossDefeated).toBe(true);
-      expect(events.filter((e) => e.type === 'bossSpawned')).toHaveLength(1);
-    }
-
-    for (const levelId of [2, 3] as LevelId[]) {
-      const cfg = getLevelConfig(levelId);
-      expect(cfg.waves.length).toBe(20);
-      expect(cfg.hasHandPaintedMap).toBe(true);
-      const { sim, events } = runPlaythrough(levelId, 202601, {
-        evolutionStrategy: 'safe',
-        maxTicks: 60000,
-      });
-      expect(sim.state.phase).toBe('won');
-      expect(sim.state.wave).toBe(20);
-      expect(sim.state.bossSpawned).toBe(true);
-      expect(sim.state.bossDefeated).toBe(true);
-      expect(events.filter((e) => e.type === 'bossSpawned')).toHaveLength(1);
-    }
   });
+
+  for (const levelId of [1, 2, 3] as const) {
+    test('L' + levelId + ' clears through dispatch with sustained boss combat', () => {
+      for (const seed of [202601, 202602, 202603]) {
+        const { sim, events, bossSeconds, bossProgress, skillCasts } = runPlaythrough(levelId, seed);
+        const s = sim.state;
+        expect(s.phase).toBe('won');
+        expect(s.wave).toBe(20);
+        expect(s.bossSpawned).toBe(true);
+        expect(s.bossDefeated).toBe(true);
+        expect(events.filter(e => e.type === 'bossSpawned')).toHaveLength(1);
+        expect(events.every(e => e.type !== 'eggHatched' || e.slotId === null)).toBe(true);
+        expect(skillCasts).toBeGreaterThan(0);
+        expect(s.enhanceSuccesses).toBeGreaterThan(0);
+        expect(bossSeconds).toBeGreaterThanOrEqual(10);
+        expect(bossProgress).toBeGreaterThanOrEqual(0.22);
+        expect(s.crystals).toBeLessThanOrEqual(100);
+      }
+    });
+  }
 
   test('Boss waits until all W20 normal enemies clear, and star thresholds award 3★, 2★, and 1★', () => {
     const run3 = runPlaythrough(1, 202601, { evolutionStrategy: 'safe' });
@@ -1709,7 +1811,7 @@ describe('8. Skills Boundary, Three-Level 20-Wave Playability, Boss Wait, and St
     const preW20 = runPlaythrough(1, 202601, {
       stopAtWave: 20,
       evolutionStrategy: 'safe',
-      reserveCrystals: 14,
+      reserveCrystals: 16,
     });
     const simWait = preW20.sim;
     let verifiedBossWait = false;
@@ -1722,6 +1824,7 @@ describe('8. Skills Boundary, Three-Level 20-Wave Playability, Boss Wait, and St
       ) {
         simWait.dispatch({ type: 'cast', skill: 'slow' });
       }
+      if (t % 10 === 0) reposition(simWait, getLevelConfig(1));
       const normalBefore = simWait.state.enemies.filter((e) => e.kind !== 'boss').length;
       simWait.step(SIM_DT);
       const evs = simWait.drainEvents();
@@ -1734,27 +1837,12 @@ describe('8. Skills Boundary, Three-Level 20-Wave Playability, Boss Wait, and St
     }
     expect(verifiedBossWait).toBe(true);
 
-    let got2Stars = false;
-    let got1Star = false;
-    for (let delay = 2400; delay <= 12000 && (!got2Stars || !got1Star); delay += 600) {
-      const run = runPlaythrough(1, 202601, {
-        evolutionStrategy: 'safe',
-        delayDefenseTicks: delay,
-        maxTicks: 60000,
-      });
-      if (run.sim.state.phase === 'won') {
-        const hp = run.sim.state.baseHp;
-        const half = run.sim.state.maxBaseHp / 2;
-        if (hp < run.sim.state.maxBaseHp && hp >= half) {
-          expect(run.sim.state.stars).toBe(2);
-          got2Stars = true;
-        } else if (hp > 0 && hp < half) {
-          expect(run.sim.state.stars).toBe(1);
-          got1Star = true;
-        }
-      }
+    // Delaying deployment exposes the exact half-HP boundary and one HP below it.
+    for (const [delayDefenseTicks, hp, stars] of [[2550, 5, 2], [2850, 4, 1]]) {
+      const { sim } = runPlaythrough(1, 202601, { delayDefenseTicks });
+      expect(sim.state.phase).toBe('won');
+      expect(sim.state.baseHp).toBe(hp);
+      expect(sim.state.stars).toBe(stars);
     }
-    expect(got2Stars).toBe(true);
-    expect(got1Star).toBe(true);
   });
 });

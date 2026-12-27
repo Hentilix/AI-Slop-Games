@@ -271,7 +271,7 @@ export class GameHud {
       this.overlayTitleEl.textContent = '三栏守关';
       this.overlayDescEl.innerHTML =
         '把推特假广告做成真游戏。<br />' +
-        '<strong>左栏</strong>连吃 <code>+1</code> 堆人海，<strong>中栏</strong>清怪/穿倍增门，<strong>右栏二选一</strong>打爆即生效！';
+        '<strong>左栏</strong>连吃 <code>+1</code> 堆人海，<strong>中栏</strong>清怪/穿倍增门，<strong>右栏传送带二选一</strong>打爆即生效！';
       this.overlayStatsEl.classList.add('hidden');
       this.primaryBtn.textContent = '开始守关';
       this.secondaryBtn.classList.add('hidden');
@@ -313,7 +313,7 @@ export class GameHud {
       this.overlayTitleEl.textContent = '💥 防线崩塌';
       this.overlayDescEl.textContent =
         state.stats.cratesBroken === 0
-          ? '提示：先去左栏接几个 +1，再去右栏把第一个武器箱打爆提火力！'
+          ? '提示：先去左栏接几个 +1，再去右栏瞄准传送带前排的武器箱，打爆一个即可升级！'
           : state.mode === 'gates'
             ? '提示：中路移动瞄准 ×2 / ×3 能量门打穿，双门对齐可触发 ×6 超级弹幕！'
             : '精英怪血厚且碰线即团灭，逼近时别贪武器箱，优先回中路集火！';

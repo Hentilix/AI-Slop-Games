@@ -26,6 +26,13 @@ import {
   isMutationSuccess,
   KNOCKBACK_DISTANCE,
   MAP_HEIGHT,
+  ENHANCE_INHERIT_SECONDARY_RATIO,
+  MAX_PET_TIER,
+  MAX_ATTACK_BONUS,
+  MAX_SPEED_BONUS,
+  MAX_CRIT_MULTIPLIER_BONUS,
+  MAX_ENHANCE_TOTAL_STACKS,
+  MUTATION_FAIL_TIER_DROP,
   MAX_CRIT_CHANCE,
   MAX_ENHANCE_PER_TIER,
   MIN_EGG_INTERVAL_TICKS,
@@ -78,12 +85,15 @@ function round4(v: number): number {
 }
 
 function mergeEnhancements(a: PetEnhancements, b: PetEnhancements): PetEnhancements {
+  const inherit = (x: number, y: number, cap: number) =>
+    Math.min(cap, round4(Math.max(x, y) + ENHANCE_INHERIT_SECONDARY_RATIO * Math.min(x, y)));
   return {
-    attackBonus: round4(a.attackBonus + b.attackBonus),
-    speedBonus: round4(a.speedBonus + b.speedBonus),
-    critChanceBonus: Math.min(MAX_CRIT_BONUS, round4(a.critChanceBonus + b.critChanceBonus)),
-    critMultiplierBonus: round4(a.critMultiplierBonus + b.critMultiplierBonus),
-    totalSuccesses: a.totalSuccesses + b.totalSuccesses,
+    attackBonus: inherit(a.attackBonus, b.attackBonus, MAX_ATTACK_BONUS),
+    speedBonus: inherit(a.speedBonus, b.speedBonus, MAX_SPEED_BONUS),
+    critChanceBonus: inherit(a.critChanceBonus, b.critChanceBonus, MAX_CRIT_BONUS),
+    critMultiplierBonus: inherit(a.critMultiplierBonus, b.critMultiplierBonus, MAX_CRIT_MULTIPLIER_BONUS),
+    totalSuccesses: Math.min(MAX_ENHANCE_TOTAL_STACKS, Math.max(a.totalSuccesses, b.totalSuccesses)
+      + Math.ceil(Math.min(a.totalSuccesses, b.totalSuccesses) * ENHANCE_INHERIT_SECONDARY_RATIO)),
   };
 }
 
@@ -1045,7 +1055,7 @@ export class GameSimulation {
     });
     if (egg.hp <= 0) {
       egg.hp = 0;
-      const slotId = this.findFirstEmptySlot();
+      const slotId = null;
       const pet = this.createPet(1, slotId, 1, 'normal', createEmptyEnhancements());
       this._state.eggsHatched += 1;
       this._state.boardPower = computeBoardPower(this._state.pets);
@@ -1105,21 +1115,6 @@ export class GameSimulation {
     this._state.eggs = survivingEggs;
   }
 
-  private findFirstEmptySlot(): number | null {
-    const occupied = new Set<number>();
-    for (const pet of this._state.pets) {
-      if (pet.slotId !== null) {
-        occupied.add(pet.slotId);
-      }
-    }
-    for (let i = 0; i < this.level.slots.length; i += 1) {
-      if (!occupied.has(i)) {
-        return i;
-      }
-    }
-    return null;
-  }
-
   private createPet(
     tier: number,
     slotId: number | null,
@@ -1165,8 +1160,8 @@ export class GameSimulation {
       return true;
     }
 
-    // Case 2: Different tier -> swap (preserve bladeHitMemory for both pets)
-    if (targetPet.tier !== sourcePet.tier) {
+    // Case 2: Different tiers or two max-tier pets -> swap (preserve bladeHitMemory for both pets)
+    if (targetPet.tier !== sourcePet.tier || sourcePet.tier >= MAX_PET_TIER) {
       const prevSourceSlot = sourcePet.slotId;
       sourcePet.slotId = slotId;
       targetPet.slotId = prevSourceSlot;
@@ -1265,10 +1260,10 @@ export class GameSimulation {
     const evolutionIndex = this._state.evolutionCount;
     const sourcePet = this._state.pets.find((p) => p.id === pending.sourcePetId);
     const targetPet = this._state.pets.find((p) => p.id === pending.targetPetId);
-    const inherited = mergeEnhancements(
-      sourcePet ? sourcePet.enhancements : createEmptyEnhancements(),
-      targetPet ? targetPet.enhancements : createEmptyEnhancements(),
-    );
+    if (!sourcePet || !targetPet) throw new Error('Missing evolution parent');
+    const a = sourcePet.enhancements;
+    const b = targetPet.enhancements;
+    const inherited = mergeEnhancements(a, b);
 
     // Clear lock first so evolution settles exactly once
     this._state.pendingEvolution = null;
@@ -1326,9 +1321,14 @@ export class GameSimulation {
       return true;
     }
 
-    // Mutation failed: produce tier - 1 pet (inheriting enhancements) + refund MUTATION_FAIL_REFUND
-    const downgradedTier = Math.max(1, pending.tier - 1);
-    const downgraded = this.createPet(downgradedTier, pending.slotId, 1, 'normal', inherited);
+    const downgradedTier = Math.max(1, pending.tier - MUTATION_FAIL_TIER_DROP);
+    const downgraded = this.createPet(downgradedTier, pending.slotId, 1, 'normal', {
+      attackBonus: round4(Math.max(a.attackBonus, b.attackBonus) * 0.5),
+      speedBonus: round4(Math.max(a.speedBonus, b.speedBonus) * 0.5),
+      critChanceBonus: round4(Math.max(a.critChanceBonus, b.critChanceBonus) * 0.5),
+      critMultiplierBonus: round4(Math.max(a.critMultiplierBonus, b.critMultiplierBonus) * 0.5),
+      totalSuccesses: Math.floor(Math.max(a.totalSuccesses, b.totalSuccesses) * 0.5),
+    });
     const refund = MUTATION_FAIL_REFUND;
     this._state.crystals += refund;
     this._state.boardPower = computeBoardPower(this._state.pets);
@@ -1352,7 +1352,7 @@ export class GameSimulation {
     const pet = this._state.pets.find((p) => p.id === petId);
     if (!pet) return false;
     if (pet.tier < 4) return false;
-    if (pet.enhanceCountAtTier >= MAX_ENHANCE_PER_TIER) return false;
+    if (pet.enhanceCountAtTier >= MAX_ENHANCE_PER_TIER || pet.enhancements.totalSuccesses >= MAX_ENHANCE_TOTAL_STACKS) return false;
 
     const cost = getEnhanceCost(pet.tier);
     if (this._state.crystals < cost) return false;
@@ -1420,16 +1420,16 @@ export class GameSimulation {
   private applyEnhanceAffix(enh: PetEnhancements, stat: EnhanceAffixStat, delta: number): void {
     switch (stat) {
       case 'attack':
-        enh.attackBonus = round4(enh.attackBonus + delta);
+        enh.attackBonus = Math.min(MAX_ATTACK_BONUS, round4(enh.attackBonus + delta));
         break;
       case 'speed':
-        enh.speedBonus = round4(enh.speedBonus + delta);
+        enh.speedBonus = Math.min(MAX_SPEED_BONUS, round4(enh.speedBonus + delta));
         break;
       case 'critChance':
         enh.critChanceBonus = Math.min(MAX_CRIT_BONUS, round4(enh.critChanceBonus + delta));
         break;
       case 'critMultiplier':
-        enh.critMultiplierBonus = round4(enh.critMultiplierBonus + delta);
+        enh.critMultiplierBonus = Math.min(MAX_CRIT_MULTIPLIER_BONUS, round4(enh.critMultiplierBonus + delta));
         break;
     }
   }
@@ -1483,7 +1483,7 @@ export class GameSimulation {
 
     if (skill === 'meteor') {
       const impactPoint = target ?? this.pickDefaultMeteorTarget();
-      const radius = spec.radius ?? 125;
+      const radius = spec.radius!;
       const damage = getMeteorDamageForWave(this._state.wave);
       let hits = 0;
 

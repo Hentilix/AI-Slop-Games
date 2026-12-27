@@ -90,6 +90,8 @@ export interface LeftLaneBlocker {
 }
 
 export interface WeaponCrate {
+  id: number;
+  pairId: number;
   slotIndex: 0 | 1;
   x: number;
   z: number;
@@ -193,7 +195,9 @@ export interface SimState {
   bullets: Bullet[];
   reinforcementTiles: ReinforcementTile[];
   leftBlocker: LeftLaneBlocker;
-  crates: [WeaponCrate, WeaponCrate];
+  crates: WeaponCrate[];
+  activeCrateId: number | null;
+  rightConveyorOffset: number;
   activeCrateSlot: -1 | 0 | 1;
   multiplierGates: MultiplierGate[];
 

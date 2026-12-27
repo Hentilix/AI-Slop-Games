@@ -22,7 +22,13 @@ export const RIGHT_CRATE_SLOT_X = [3.4, 5.8] as const;
 
 // Depth markers
 export const SPAWN_Z = -38.0;
-export const CRATE_Z = 4.5;
+export const MAX_RIGHT_CRATES = 8;
+export const RIGHT_CONVEYOR_SPEED = 1.45;
+export const RIGHT_CRATE_SPAWN_Z = -30.0;
+export const RIGHT_CRATE_INITIAL_FRONT_Z = -2.0;
+export const RIGHT_CRATE_PITCH = 14.0;
+export const RIGHT_CRATE_EXPIRE_Z = 7.4;
+export const RIGHT_CRATE_SHOOTABLE_MIN_Z = -32.0;
 export const LEFT_BLOCKER_Z = 5.4;
 export const DEFENSE_LINE_Z = 8.0;
 export const PLAYER_Z = 11.2;
@@ -56,7 +62,7 @@ export const GATE_MAX_X = CENTER_LANE_MAX_X - GATE_HALF_W - 0.12;
 // Left lane reinforcement conveyor (tightly packed train)
 export const REINFORCEMENT_TILE_DEPTH = 1.65;
 export const REINFORCEMENT_TILE_PITCH = 1.82; // Tight ~0.17 seam between consecutive tiles
-export const LEFT_TILE_BASE_SPEED = 5.4;
+export const LEFT_TILE_BASE_SPEED = 6.2;
 
 // Weapon Crate bounds (two side-by-side choice crates in Right Lane)
 export const CRATE_HALF_W = 1.02;

@@ -4,6 +4,8 @@ import {
   INITIAL_DEFENSE_HP,
   LEFT_LANE_CENTER_X,
   MAX_BULLETS,
+  MAX_RIGHT_CRATES,
+  MAX_ENEMIES,
   MAX_VISUAL_SQUAD_UNITS,
   PLAYER_Z,
   REINFORCEMENT_TILE_PITCH,
@@ -11,7 +13,7 @@ import {
   SIM_DT,
 } from '../src/config/constants';
 import { getOverdriveMeta, MAX_WEAPON_RANK, MAX_WEAPON_TIER, WEAPONS } from '../src/config/weapons';
-import { CAMPAIGN_WAVES, TOTAL_CAMPAIGN_WAVES } from '../src/config/waves';
+import { CAMPAIGN_WAVES, getWaveDef, TOTAL_CAMPAIGN_WAVES } from '../src/config/waves';
 import { GameSimulation } from '../src/sim/simulation';
 
 function stepSeconds(sim: GameSimulation, seconds: number): void {
@@ -86,33 +88,137 @@ describe('Three-Lane Defense Simulation', () => {
     }
   });
 
-  test('right-lane two-choice crates focus-lock chosen slot without damaging sibling and spawn a new pair', () => {
+  test('conveyor advances in sync, expires pairs without damage and refills at pitch', () => {
     const sim = new GameSimulation(7);
     sim.startGame();
-    expect(sim.state.weaponTier).toBe(0);
-    expect(sim.state.crates.length).toBe(2);
-    // Opening pair is Rank 1 Twin Rapid (slot 0) vs Shotgun (slot 1)
-    expect(sim.state.crates[0].targetTier).toBe(1);
-    expect(sim.state.crates[1].targetTier).toBe(2);
+    const s = sim.state;
+    expect(s.crates.map(c => c.z)).toEqual([-2, -2, -16, -16, -30, -30]);
+    expect(s.crates.every(c => c.dropY === 0)).toBe(true);
+    expect(s.crates.slice(0, 2).map(c => c.targetTier)).toEqual([1, 2]);
+    const first = s.crates[0].pairId;
+    stepSeconds(sim, 1);
+    expect(s.rightConveyorOffset).toBeCloseTo(1.45 / 1.125, 8);
+    s.crates.forEach((c, i) => expect(c.z).toBeCloseTo(-2 - Math.floor(i / 2) * 14 + 1.45, 8));
+    let expired = 0;
+    for (let i = 0; i < 1200; i++) {
+      sim.step(SIM_DT);
+      expired += s.events.filter(e => e.type === 'crate_dismiss').length;
+      expect(s.crates.length).toBeLessThanOrEqual(MAX_RIGHT_CRATES);
+      expect(s.crates[0].z).toBeLessThan(7.4);
+      expect(s.crates[0].z - s.crates[2].z).toBeCloseTo(14, 8);
+    }
+    expect(expired).toBe(4);
+    expect(s.crates.some(c => c.pairId === first)).toBe(false);
+    expect(s.crates.length).toBe(6);
+    expect(s.defenseHp).toBe(INITIAL_DEFENSE_HP);
+  });
 
-    const siblingInitialHp = sim.state.crates[0].hp;
+  test('focus tracks the front crate only, dismisses its sibling and refreshes stale rewards', () => {
+    for (const slot of [0, 1] as const) {
+      const sim = new GameSimulation(7);
+      sim.startGame();
+      const s = sim.state;
+      const chosen = s.crates[slot];
+      const sibling = s.crates[1 - slot];
+      const tail = s.crates.slice(2).filter(c => c.rewardKind === 'weapon').map(c => ({ ...c }));
+      expect(tail.length).toBeGreaterThan(0);
+      sim.setTargetX(LEFT_LANE_CENTER_X);
+      stepSeconds(sim, 3);
+      sim.setTargetX(RIGHT_CRATE_SLOT_X[slot]);
+      let hit = false;
+      for (let i = 0; i < 195 && s.weaponRank === 0; i++) {
+        sim.step(SIM_DT);
+        if (chosen.hp < chosen.maxHp && chosen.hp > 0) {
+          hit = true;
+          expect(s.activeCrateId).toBe(chosen.id);
+          expect(s.activeCrateSlot).toBe(slot);
+        }
+        expect(sibling.hp).toBe(sibling.maxHp);
+      }
+      expect(hit).toBe(true);
+      expect(s.weaponTier).toBe(slot + 1);
+      expect(s.weaponRank).toBe(1);
+      expect(s.stats.cratesBroken).toBe(1);
+      expect(s.crates.some(c => c.pairId === chosen.pairId)).toBe(false);
+      expect(s.events.some(e => e.type === 'crate_dismiss' && e.x === sibling.x)).toBe(true);
+      for (const old of tail) {
+        const next = s.crates.find(c => c.id === old.id)!;
+        expect(next.pairId).toBe(old.pairId);
+        expect(next.x).toBe(old.x);
+        expect(next.z - chosen.z).toBeCloseTo(old.z + 2, 8);
+        expect(WEAPONS[next.targetTier].rank).toBe(2);
+      }
+    }
+  });
 
-    // Aim specifically at slot 1 (Shotgun)
-    sim.debugAddSquad(7);
-    sim.setTargetX(RIGHT_CRATE_SLOT_X[1]);
-    stepSeconds(sim, 0.5);
+  for (const mode of ['classic', 'gates'] as const) {
+    test(mode + ' idle loses by W2, rotating lanes clears the campaign', () => {
+      const idle = new GameSimulation(42, mode);
+      idle.startGame(mode);
+      idle.setTargetX(0);
+      stepSeconds(idle, 90);
+      expect(idle.state.phase).toBe('gameover');
+      expect(idle.state.wave).toBeLessThanOrEqual(2);
 
-    // Slot 1 takes damage while sibling slot 0 stays completely untouched
-    expect(sim.state.activeCrateSlot).toBe(1);
-    expect(sim.state.crates[1].hp).toBeLessThan(sim.state.crates[1].maxHp);
-    expect(sim.state.crates[0].hp).toBe(siblingInitialHp);
+      for (const seed of [42, 808]) {
+        const sim = new GameSimulation(seed, mode);
+        sim.startGame(mode);
+        const s = sim.state;
+        let peak = 0;
+        let peakCrates = 0;
+        for (let tick = 0; tick < 60 * 500 && s.phase === 'playing'; tick++) {
+          if (tick % 6 === 0) {
+            const time = tick / 60;
+            const front = s.crates.slice(0, 2);
+            const choice = front.find(c => c.rewardKind === 'weapon') ?? front[0];
+            const target = s.enemies.reduce((a, b) => a.z > b.z ? a : b, s.enemies[0]);
+            const x = time < 4 || (s.waveElapsed < 4 && s.wave > 1) ? LEFT_LANE_CENTER_X
+              : s.weaponRank < 5 && choice && choice.z > -18 && (!target || target.z < -10)
+                ? choice.x : target?.x ?? 0;
+            sim.setTargetX(x);
+          }
+          sim.step(SIM_DT);
+          peak = Math.max(peak, s.enemies.length);
+          peakCrates = Math.max(peakCrates, s.crates.length);
+        }
+        expect(peak).toBeLessThan(MAX_ENEMIES);
+        expect(peakCrates).toBeLessThanOrEqual(MAX_RIGHT_CRATES);
+        expect(s.phase).toBe('victory');
+        expect(s.weaponRank).toBeGreaterThanOrEqual(4);
+      }
+    });
+  }
 
-    // Finish breaking slot 1 -> unlocks Shotgun (tier 2) and spawns a fresh pair
-    stepSeconds(sim, 3.0);
-    expect(sim.state.weaponTier).toBe(2);
-    expect(sim.state.weaponRank).toBe(1);
-    expect(sim.state.stats.cratesBroken).toBeGreaterThanOrEqual(1);
-    expect(sim.state.crates.length).toBe(2);
+  test('the 2.8x fire rate cap applies to actual volley timing', () => {
+    const sim = new GameSimulation(42);
+    sim.startGame();
+    sim.state.fireRateMultiplier = 2.8;
+    sim.step(SIM_DT);
+    expect(sim.state.fireCooldown + SIM_DT).toBeCloseTo(1 / (2.8 * 2.8), 9);
+  });
+
+  test('a swept bullet crossing the whole crate in one step hits only the locked front', () => {
+    const sim = new GameSimulation(7);
+    sim.startGame();
+    const s = sim.state;
+    sim.setTargetX(RIGHT_CRATE_SLOT_X[0]);
+    stepSeconds(sim, 0.4);
+    const [front, sibling] = s.crates;
+    const shot = s.bullets.at(-1)!;
+    shot.x = front.x;
+    shot.z = front.z + 2;
+    shot.vx = 0;
+    shot.vz = -240;
+    sim.step(SIM_DT);
+    expect(front.hp).toBe(front.maxHp - 2);
+    expect(sibling.hp).toBe(sibling.maxHp);
+    expect(s.crates.slice(2).every(c => c.hp === c.maxHp)).toBe(true);
+  });
+
+  test('endless waves ramp from the last band and cap speed and density', () => {
+    expect(getWaveDef(11)).toMatchObject({ mobHp: 268, mobCount: 403, eliteHp: 57600 });
+    expect(getWaveDef(11).mobSpeed).toBeCloseTo(2.1);
+    expect(getWaveDef(22)).toMatchObject({ mobCount: 520, mobSpeed: 2.6 });
   });
 
   test('stat and heal choice crates apply permanent buffs, repair defense HP, and push back mobs', () => {
@@ -136,6 +242,7 @@ describe('Three-Lane Defense Simulation', () => {
     // Inject a Stat Damage crate in slot 0 and a Heal crate in slot 1
     sim.state.crates = [
       {
+        id: 1001, pairId: 1000,
         slotIndex: 0,
         x: RIGHT_CRATE_SLOT_X[0],
         z: 4.5,
@@ -147,16 +254,17 @@ describe('Three-Lane Defense Simulation', () => {
         isOverdrive: false,
         overdriveLevel: 0,
         statKind: 'damage',
-        statAmount: 0.3,
+        statAmount: 0.35,
         tag: '强化',
-        title: '火力 +30%',
-        subtitle: '全队永久伤害 +30%',
+        title: '火力 +35%',
+        subtitle: '全队永久伤害 +35%',
         accentColor: 0xf59e0b,
         visualKind: 'stat_damage',
         hitFlash: 0,
         shake: 0,
       },
       {
+        id: 1002, pairId: 1000,
         slotIndex: 1,
         x: RIGHT_CRATE_SLOT_X[1],
         z: 4.5,
@@ -188,6 +296,7 @@ describe('Three-Lane Defense Simulation', () => {
 
     // Now test Stat Damage crate in slot 0
     sim.state.crates[0] = {
+      ...sim.state.crates[0],
       slotIndex: 0,
       x: RIGHT_CRATE_SLOT_X[0],
       z: 4.5,
@@ -202,7 +311,7 @@ describe('Three-Lane Defense Simulation', () => {
       statAmount: 1,
       tag: '强化',
       title: '穿透 +1',
-      subtitle: '子弹穿透 +1 · 伤害 +12%',
+      subtitle: '子弹穿透 +1 · 伤害 +15%',
       accentColor: 0x22d3ee,
       visualKind: 'stat_pierce',
       hitFlash: 0,
@@ -212,7 +321,7 @@ describe('Three-Lane Defense Simulation', () => {
     sim.setTargetX(RIGHT_CRATE_SLOT_X[0]);
     stepSeconds(sim, 0.8);
     expect(sim.state.bonusPierce).toBe(1);
-    expect(sim.state.damageMultiplier).toBeGreaterThan(prevDmg);
+    expect(sim.state.damageMultiplier).toBeCloseTo(prevDmg + 0.15);
   });
 
   test('normal mob crossing defense line deducts defense HP and sacrifices 1 squad member', () => {
@@ -319,6 +428,7 @@ describe('Three-Lane Defense Simulation', () => {
     sim.state.weaponTier = MAX_WEAPON_TIER;
     sim.state.weaponRank = MAX_WEAPON_RANK;
     sim.state.crates[0] = {
+      ...sim.state.crates[0],
       slotIndex: 0,
       x: RIGHT_CRATE_SLOT_X[0],
       z: 4.5,
@@ -341,11 +451,11 @@ describe('Three-Lane Defense Simulation', () => {
     sim.debugAddSquad(5);
     sim.setTargetX(RIGHT_CRATE_SLOT_X[0]);
 
-    stepSeconds(sim, 1.0);
+    for (let i = 0; i < 60 && !sim.state.overdriveLevel; i++) sim.step(SIM_DT);
 
     expect(sim.state.overdriveLevel).toBeGreaterThanOrEqual(1);
     expect(sim.state.damageMultiplier).toBeGreaterThan(1.0);
-    expect(sim.state.crates.length).toBe(2);
+    expect(sim.state.crates.length).toBe(4);
     expect(getOverdriveMeta(1).name).not.toBe(getOverdriveMeta(2).name);
   });
 
@@ -379,20 +489,24 @@ describe('Three-Lane Defense Simulation', () => {
     expect(totalVolleyDmg).toBeCloseTo(WEAPONS[3].damage * 80, 4);
   });
 
-  test('waves deliver dense horde counts, high-HP elites, and +1->+2->+3->+4 left progression', () => {
+  test('seven-column hordes span the road with three HP bands and rising reinforcements', () => {
     expect(WEAPONS.length).toBe(10);
     expect(CAMPAIGN_WAVES[0].mobCount).toBeGreaterThanOrEqual(50);
     expect(CAMPAIGN_WAVES[2].eliteHp).toBeGreaterThanOrEqual(1200);
     expect(CAMPAIGN_WAVES[9].eliteHp).toBeGreaterThanOrEqual(80000);
 
-    const tileValues = new Set(CAMPAIGN_WAVES.map((w) => w.leftTileValue));
-    expect(tileValues.has(1)).toBe(true);
-    expect(tileValues.has(2)).toBe(true);
-    expect(tileValues.has(3)).toBe(true);
-    expect(tileValues.has(4)).toBe(true);
-
-    // Late-game normal mobs scale dramatically in HP & armor tier so they stay threatening (not 1-hit fodder)
-    expect(CAMPAIGN_WAVES[9].mobHp).toBeGreaterThanOrEqual(5000);
+    expect(CAMPAIGN_WAVES.map(w => w.leftTileValue)).toEqual([1, 2, 2, 3, 3, 4, 4, 5, 5, 6]);
+    expect(CAMPAIGN_WAVES.map(w => w.mobHp)).toEqual([2, 2, 2, 40, 40, 40, 220, 220, 220, 220]);
+    for (const wave of CAMPAIGN_WAVES) {
+      expect(wave.mobSpeed).toBeGreaterThanOrEqual(1.5);
+      expect(wave.mobSpeed).toBeLessThanOrEqual(2.05);
+      const lane = new GameSimulation(42);
+      lane.startGame();
+      lane.state.wave = wave.wave;
+      stepSeconds(lane, 4);
+      const xs = lane.state.enemies.filter(e => e.kind === 'mob').map(e => e.x);
+      expect(Math.min(1.8, Math.max(...xs)) - Math.max(-2.4, Math.min(...xs))).toBeGreaterThanOrEqual(4.2 * 0.8);
+    }
     expect(CAMPAIGN_WAVES[9].mobTier).toBe(3);
     expect(CAMPAIGN_WAVES[9].heavyMobRatio).toBeGreaterThan(0.2);
 

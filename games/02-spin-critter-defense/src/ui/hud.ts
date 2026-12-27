@@ -3,6 +3,9 @@ import {
   getEnhanceSuccessRate,
   getPetEffectiveStats,
   MAX_ENHANCE_PER_TIER,
+  MAX_ENHANCE_TOTAL_STACKS,
+  MAX_PET_TIER,
+  MUTATION_FAIL_TIER_DROP,
   MUTATION_FAIL_REFUND,
   SKILL_SPECS,
 } from '../config/constants.ts';
@@ -390,11 +393,11 @@ export class HudController {
         this.evoSafeName.textContent = nextTier === 5 ? '翡翠森卫' : '圣翼龙王';
         this.evoChance.textContent = `成功率 ${pct}%`;
         this.evoMutDesc.innerHTML =
-          `成功：T${nextTier} + <strong>1.5× 攻 + 🪽浮空跨层</strong><br />失败：降为 T${Math.max(1, pending.tier - 1)} 并返还 ${MUTATION_FAIL_REFUND}💎`;
+          `成功：T${nextTier} + <strong>1.5× 攻 + 🪽浮空跨层</strong><br />失败：降为 T${Math.max(1, pending.tier - MUTATION_FAIL_TIER_DROP)}，各词条仅保留较高值的一半，返还 ${MUTATION_FAIL_REFUND}💎`;
         this.evoSafeDesc.innerHTML =
           nextTier >= 6
-            ? `100% 稳健晋升 T${nextTier} + <strong>🪽浮空跨层</strong><br />继承词条并重置本阶强化次数`
-            : `100% 稳健晋升同层强力守卫<br />继承词条并重置本阶强化次数`;
+            ? `100% 稳健晋升 T${nextTier} + <strong>🪽浮空跨层</strong><br />每项保留较高值，较低值折半叠加`
+            : `100% 稳健晋升同层强力守卫<br />每项保留较高值，较低值折半叠加`;
       }
       this.evolveOverlay.classList.remove('hidden');
     } else {
@@ -489,12 +492,14 @@ export class HudController {
 
     const cost = getEnhanceCost(pet.tier);
     const ratePct = Math.round(getEnhanceSuccessRate(pet.tier) * 100);
-    const maxed = pet.enhanceCountAtTier >= MAX_ENHANCE_PER_TIER;
+    const maxed = pet.enhanceCountAtTier >= MAX_ENHANCE_PER_TIER || pet.enhancements.totalSuccesses >= MAX_ENHANCE_TOTAL_STACKS;
     const running = state.phase === 'running';
 
     if (maxed) {
       this.btnEnhanceMain.textContent = '✨ 本阶已强化满';
-      this.btnEnhanceSub.textContent = `进度 ${MAX_ENHANCE_PER_TIER}/${MAX_ENHANCE_PER_TIER} · 进化后重置`;
+      this.btnEnhanceSub.textContent = pet.tier >= MAX_PET_TIER
+        ? '已达满阶满强化'
+        : `进度 ${MAX_ENHANCE_PER_TIER}/${MAX_ENHANCE_PER_TIER} · 进化后重置`;
       this.btnEnhance.disabled = true;
     } else {
       this.btnEnhanceMain.textContent = `✨ 随机强化 · 💎 ${cost}`;

@@ -4,6 +4,7 @@ import {
   ELITE_REVIVE_TICKS,
   getPetEffectiveStats,
   MAP_HEIGHT,
+  MAX_PET_TIER,
   SHAMAN_BIND_DURATION_TICKS,
   SKILL_SPECS,
   VIEWBOX_HEIGHT,
@@ -506,7 +507,7 @@ export class GameRenderer {
               kind: 'meteor',
               x: ev.x,
               y: ev.y,
-              radius: ev.radius ?? SKILL_SPECS.meteor.radius ?? 125,
+              radius: ev.radius ?? SKILL_SPECS.meteor.radius!,
               age: 0,
               ttl: 0.65,
             });
@@ -918,7 +919,7 @@ export class GameRenderer {
           continue;
         }
 
-        const isSameTier = occupant !== null && occupant.tier === draggedPet.tier;
+        const isSameTier = occupant !== null && occupant.tier === draggedPet.tier && draggedPet.tier < MAX_PET_TIER;
         const isSwap = occupant !== null && occupant.tier !== draggedPet.tier;
         let strokeColor = 'rgba(74, 222, 128, 0.65)';
         let fillColor = 'rgba(74, 222, 128, 0.14)';
@@ -1134,7 +1135,7 @@ export class GameRenderer {
       ctx.font = '700 13px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('待命木台 · 满场孵化出的宠物会暂存于此，拖至战场合成升阶', VIEWBOX_WIDTH * 0.5, BENCH_SLOT_Y);
+      ctx.fillText('破蛋孵出的宠物落在此处，拖上战场部署或合成升阶', VIEWBOX_WIDTH * 0.5, BENCH_SLOT_Y);
     } else {
       const positions = this.computeBenchPositions(benchPets.length);
       for (let i = 0; i < benchPets.length; i += 1) {
@@ -1826,7 +1827,7 @@ export class GameRenderer {
     }
 
     if (meteorAim) {
-      const radius = SKILL_SPECS.meteor.radius ?? 125;
+      const radius = SKILL_SPECS.meteor.radius!;
       const valid =
         meteorAim.x >= 0 &&
         meteorAim.x <= VIEWBOX_WIDTH &&
