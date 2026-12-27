@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import {
+  classifyBulletVisual, createBulletGeometries, type BulletVisualStyle,
+  createEliteVisualFactory, createMobGeometries, createSquadGeometries,
+  getSquadWeaponArchetype, mergeParts, type EliteVisual,
+} from './unitModels';
 import {
   CENTER_LANE_CENTER_X,
   CENTER_LANE_MAX_X,
@@ -27,6 +32,12 @@ import { getOverdriveMeta, WEAPONS, type CratePreviewKind } from '../config/weap
 import type { Enemy, SimEvent, SimState } from '../sim/types';
 import {
   createConveyorTexture,
+  createCrateTopTexture,
+  createGlowDiscTexture,
+  createSkyBackdropTexture,
+  createContactShadowTexture,
+  createDesertTexture,
+  createDeckTexture,
   createDynamicLabelCanvas,
   createHazardStripeTexture,
   createRightLaneTexture,
@@ -38,7 +49,7 @@ import {
   getReinforcementTileTexture,
   type DynamicLabelCanvas,
 } from './textures';
-import { buildCratePreviewModel } from './weaponModels';
+import { getCachedCratePreviewModel } from './weaponModels';
 
 interface Particle {
   active: boolean;
@@ -57,21 +68,13 @@ interface Particle {
 }
 
 interface ShockwaveRing {
+  core: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   mesh: THREE.Mesh;
   mat: THREE.MeshBasicMaterial;
   age: number;
   maxAge: number;
   maxScale: number;
   active: boolean;
-}
-
-interface EliteVisual {
-  group: THREE.Group;
-  bodyMat: THREE.MeshStandardMaterial;
-  hpCanvas: DynamicLabelCanvas;
-  hpSprite: THREE.Sprite;
-  lastHpDrawn: number;
-  lastIsBoss: boolean;
 }
 
 interface CrateVisual {
@@ -82,8 +85,14 @@ interface CrateVisual {
   previewSlot: THREE.Group;
   focusRing: THREE.Mesh;
   focusRingMat: THREE.MeshBasicMaterial;
-  lastPreviewKey: string;
-  lastFaceKey: string;
+  kind: CratePreviewKind | null;
+  level: number;
+  variant?: 'blast' | 'pierce';
+  lastHp: number;
+  lastMaxHp: number;
+  lastTitle: string;
+  lastTag: string;
+  lastFocused: boolean;
 }
 
 interface GateVisual {
@@ -97,93 +106,28 @@ interface GateVisual {
   lastMult: 2 | 3;
 }
 
+const BULLET_STYLES = ['slug', 'beam', 'rocket', 'orb'] as const;
+
+// Pack the four unlabelled faces together, retaining BoxGeometry's top/front material slots.
+function panelBox(w: number, h: number, d: number): THREE.BoxGeometry {
+  const box = new THREE.BoxGeometry(w, h, d);
+  const index = box.index!;
+  const original = index.array.slice();
+  const faces = [0, 1, 3, 5, 2, 4];
+  faces.forEach((face, i) => index.array.set(original.subarray(face * 6, face * 6 + 6), i * 6));
+  box.clearGroups();
+  box.addGroup(0, 24, 0);
+  box.addGroup(24, 6, 2);
+  box.addGroup(30, 6, 4);
+  return box;
+}
+
 const MAX_PARTICLES = 240;
 const MAX_RINGS = 12;
 const MAX_ELITES_POOL = 8;
 
 const BASE_CAM_POS = new THREE.Vector3(WORLD_CENTER_X, 22.8, 29.2);
 const BASE_CAM_LOOK = new THREE.Vector3(WORLD_CENTER_X, 0, -2.2);
-
-function mergeParts(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
-  const normalized = parts.map((raw) => {
-    const g = raw.index ? raw.toNonIndexed() : raw.clone();
-    if (!g.getAttribute('normal')) g.computeVertexNormals();
-    // Strip UVs if inconsistent across primitives so mergeGeometries never fails
-    if (g.getAttribute('uv')) g.deleteAttribute('uv');
-    raw.dispose();
-    return g;
-  });
-  const merged = mergeGeometries(normalized, false);
-  for (const g of normalized) g.dispose();
-  if (!merged) {
-    throw new Error('Failed to merge procedural mob geometry');
-  }
-  return merged;
-}
-
-function createMobGeometries(): {
-  body: THREE.BufferGeometry;
-  head: THREE.BufferGeometry;
-  eyes: THREE.BufferGeometry;
-  armor: THREE.BufferGeometry;
-} {
-  // 1. Stylized chunky low-poly raider torso + stout legs + lunging arms
-  const leftLeg = new THREE.BoxGeometry(0.14, 0.24, 0.16);
-  leftLeg.translate(-0.11, 0.12, 0);
-  const rightLeg = new THREE.BoxGeometry(0.14, 0.24, 0.16);
-  rightLeg.translate(0.11, 0.12, 0);
-  const torso = new THREE.BoxGeometry(0.46, 0.4, 0.3);
-  torso.rotateX(0.12);
-  torso.translate(0, 0.42, 0);
-  const shoulders = new THREE.BoxGeometry(0.56, 0.12, 0.26);
-  shoulders.translate(0, 0.58, -0.02);
-  const leftArm = new THREE.BoxGeometry(0.13, 0.3, 0.15);
-  leftArm.rotateX(-0.55);
-  leftArm.translate(-0.31, 0.42, 0.12);
-  const rightArm = new THREE.BoxGeometry(0.13, 0.3, 0.15);
-  rightArm.rotateX(-0.55);
-  rightArm.translate(0.31, 0.42, 0.12);
-  const body = mergeParts([leftLeg, rightLeg, torso, shoulders, leftArm, rightArm]);
-
-  // 2. Angular monster head + angry brow ridge + jaw + twin horns
-  const cranium = new THREE.BoxGeometry(0.32, 0.27, 0.3);
-  cranium.translate(0, 0.77, 0.05);
-  const brow = new THREE.BoxGeometry(0.36, 0.07, 0.11);
-  brow.translate(0, 0.85, 0.19);
-  const jaw = new THREE.BoxGeometry(0.24, 0.09, 0.2);
-  jaw.translate(0, 0.64, 0.1);
-  const leftHorn = new THREE.ConeGeometry(0.055, 0.19, 4);
-  leftHorn.rotateZ(0.38);
-  leftHorn.translate(-0.14, 0.96, 0.02);
-  const rightHorn = new THREE.ConeGeometry(0.055, 0.19, 4);
-  rightHorn.rotateZ(-0.38);
-  rightHorn.translate(0.14, 0.96, 0.02);
-  const head = mergeParts([cranium, brow, jaw, leftHorn, rightHorn]);
-
-  // 3. Twin fierce slanted glowing eyes
-  const leftEye = new THREE.BoxGeometry(0.085, 0.05, 0.06);
-  leftEye.rotateZ(-0.22);
-  leftEye.translate(-0.08, 0.78, 0.2);
-  const rightEye = new THREE.BoxGeometry(0.085, 0.05, 0.06);
-  rightEye.rotateZ(0.22);
-  rightEye.translate(0.08, 0.78, 0.2);
-  const eyes = mergeParts([leftEye, rightEye]);
-
-  // 4. Tiered armor plate + spiked pauldrons + front vanguard shield
-  const chestPlate = new THREE.BoxGeometry(0.5, 0.24, 0.34);
-  chestPlate.translate(0, 0.45, 0.03);
-  const leftSpike = new THREE.ConeGeometry(0.07, 0.23, 4);
-  leftSpike.rotateZ(0.45);
-  leftSpike.translate(-0.31, 0.72, -0.02);
-  const rightSpike = new THREE.ConeGeometry(0.07, 0.23, 4);
-  rightSpike.rotateZ(-0.45);
-  rightSpike.translate(0.31, 0.72, -0.02);
-  const shield = new THREE.BoxGeometry(0.46, 0.42, 0.08);
-  shield.translate(0, 0.44, 0.27);
-  const armor = mergeParts([chestPlate, leftSpike, rightSpike, shield]);
-
-  return { body, head, eyes, armor };
-}
 
 export class GameRenderer {
   public readonly renderer: THREE.WebGLRenderer;
@@ -196,13 +140,20 @@ export class GameRenderer {
 
   // Instanced pools
   private squadBodyInst: THREE.InstancedMesh;
-  private squadBarrelInst: THREE.InstancedMesh;
+  private squadGeos = createSquadGeometries();
+  private lastOverdrive = 0;
+  private overdriveColor = 0;
+  private squadVisorInst: THREE.InstancedMesh;
+  private squadGoldAccInst: THREE.InstancedMesh;
+  private squadWeaponInst: THREE.InstancedMesh;
   private muzzleInst: THREE.InstancedMesh;
+  private mobShadowInst: THREE.InstancedMesh;
   private mobBodyInst: THREE.InstancedMesh;
   private mobHeadInst: THREE.InstancedMesh;
   private mobEyesInst: THREE.InstancedMesh;
+  private mobHeavyInst: THREE.InstancedMesh;
   private mobArmorInst: THREE.InstancedMesh;
-  private bulletInst: THREE.InstancedMesh;
+  private bulletInst: Record<BulletVisualStyle, THREE.InstancedMesh>;
   private particleInst: THREE.InstancedMesh;
 
   // Left lane tiles & blocker
@@ -249,8 +200,14 @@ export class GameRenderer {
     this.renderer.toneMappingExposure = 1.08;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xd7be8f);
-    this.scene.fog = new THREE.Fog(0xd7be8f, 44, 78);
+    this.scene.background = createSkyBackdropTexture();
+    this.scene.fog = new THREE.Fog(0xffd5ac, 46, 92);
+    const roomEnv = new RoomEnvironment();
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(roomEnv).texture;
+    this.scene.environmentIntensity = 0.72;
+    roomEnv.dispose();
+    pmrem.dispose();
 
     this.camera = new THREE.PerspectiveCamera(46, 9 / 16, 0.5, 130);
     this.camera.position.copy(BASE_CAM_POS);
@@ -263,8 +220,7 @@ export class GameRenderer {
     this.rightConveyorTex = rightConveyorTex;
     this.hazardMat = hazardMat;
 
-    // 1. Squad InstancedMeshes (body + barrel for chunky toy-cannon silhouette)
-    const squadBodyGeo = new THREE.BoxGeometry(0.62, 0.58, 0.68);
+    const squadBodyGeo = this.squadGeos.body;
     const squadBodyMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.35,
@@ -278,25 +234,27 @@ export class GameRenderer {
     this.squadBodyInst.count = 0;
     this.scene.add(this.squadBodyInst);
 
-    const barrelGeo = new THREE.CylinderGeometry(0.11, 0.13, 0.62, 8);
-    barrelGeo.rotateX(Math.PI / 2);
-    const barrelMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.3,
-      metalness: 0.6,
-    });
-    this.squadBarrelInst = new THREE.InstancedMesh(barrelGeo, barrelMat, MAX_VISUAL_SQUAD_UNITS);
-    this.squadBarrelInst.castShadow = true;
-    this.squadBarrelInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.squadBarrelInst.setColorAt(0, new THREE.Color(0x0f172a));
-    this.scene.add(this.squadBarrelInst);
+    this.squadVisorInst = new THREE.InstancedMesh(this.squadGeos.visor,
+      new THREE.MeshStandardMaterial({ color: 0x092c48, metalness: 0.78, roughness: 0.19 }),
+      MAX_VISUAL_SQUAD_UNITS);
+    this.squadGoldAccInst = new THREE.InstancedMesh(this.squadGeos.goldAcc,
+      new THREE.MeshStandardMaterial({ color: 0xffdf62, metalness: 0.6, roughness: 0.26, emissive: 0x814200 }),
+      MAX_VISUAL_SQUAD_UNITS);
+    this.squadWeaponInst = new THREE.InstancedMesh(this.squadGeos.weapons.rifle,
+      new THREE.MeshStandardMaterial({ metalness: 0.54, roughness: 0.28 }), MAX_VISUAL_SQUAD_UNITS);
+    this.squadWeaponInst.setColorAt(0, this.tmpColor);
+    for (const inst of [this.squadVisorInst, this.squadGoldAccInst, this.squadWeaponInst]) {
+      inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.scene.add(inst);
+    }
 
-    // 1b. Muzzle Flash InstancedMesh (punchy 1-draw-call firing flashes)
-    const muzzleGeo = new THREE.OctahedronGeometry(0.2, 0);
+    const muzzleGeo = this.squadGeos.muzzleStar;
     const muzzleMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
       opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      toneMapped: false,
       depthWrite: false,
     });
     this.muzzleInst = new THREE.InstancedMesh(muzzleGeo, muzzleMat, MAX_VISUAL_SQUAD_UNITS);
@@ -305,7 +263,7 @@ export class GameRenderer {
     this.muzzleInst.count = 0;
     this.scene.add(this.muzzleInst);
 
-    // 2. Stylized Multi-Part Low-Poly Mobs (4 InstancedMeshes for all 900 mobs = 4 draw calls!)
+    // Mob body, face, mutually exclusive armor and ground contact pools.
     const mobGeos = createMobGeometries();
     const mobBodyMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -350,17 +308,39 @@ export class GameRenderer {
     this.mobArmorInst.count = 0;
     this.scene.add(this.mobArmorInst);
 
-    // 3. Bullets InstancedMesh
-    const bulletGeo = new THREE.BoxGeometry(1, 1, 1);
-    const bulletMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    this.bulletInst = new THREE.InstancedMesh(bulletGeo, bulletMat, MAX_BULLETS);
-    this.bulletInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.bulletInst.setColorAt(0, new THREE.Color(0x38bdf8));
-    this.bulletInst.count = 0;
-    this.scene.add(this.bulletInst);
+    this.mobHeavyInst = new THREE.InstancedMesh(mobGeos.heavyShield, mobArmorMat, MAX_ENEMIES);
+    this.mobHeavyInst.setColorAt(0, this.tmpColor);
+    this.mobHeavyInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(this.mobHeavyInst);
+
+    this.mobShadowInst = new THREE.InstancedMesh(
+      new THREE.PlaneGeometry(1.12, 0.86).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({
+        map: createContactShadowTexture(), color: 0x100916, opacity: 0.76,
+        transparent: true, depthWrite: false,
+      }),
+      MAX_ENEMIES,
+    );
+    this.mobShadowInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mobShadowInst.count = 0;
+    this.scene.add(this.mobShadowInst);
+
+    const bulletGeos = createBulletGeometries();
+    const bulletMat = new THREE.MeshBasicMaterial({ toneMapped: false });
+    const makePool = (style: BulletVisualStyle) => {
+      const pool = new THREE.InstancedMesh(bulletGeos[style], bulletMat, MAX_BULLETS);
+      pool.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      pool.setColorAt(0, this.tmpColor);
+      pool.count = 0;
+      this.scene.add(pool);
+      return pool;
+    };
+    this.bulletInst = {
+      slug: makePool('slug'), beam: makePool('beam'), rocket: makePool('rocket'), orb: makePool('orb'),
+    };
 
     // 4. Particles InstancedMesh
-    const partGeo = new THREE.BoxGeometry(0.24, 0.24, 0.24);
+    const partGeo = new THREE.OctahedronGeometry(0.2);
     const partMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5 });
     this.particleInst = new THREE.InstancedMesh(partGeo, partMat, MAX_PARTICLES);
     this.particleInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -387,6 +367,8 @@ export class GameRenderer {
     }
 
     // 5. Shockwave rings pool
+    const coreGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
+    const glow = createGlowDiscTexture();
     const ringGeo = new THREE.RingGeometry(0.68, 1.0, 24);
     ringGeo.rotateX(-Math.PI / 2);
     for (let i = 0; i < MAX_RINGS; i++) {
@@ -398,13 +380,20 @@ export class GameRenderer {
         depthWrite: false,
       });
       const mesh = new THREE.Mesh(ringGeo, mat);
+      const core = new THREE.Mesh(coreGeo, new THREE.MeshBasicMaterial({
+        map: glow, transparent: true, depthWrite: false, toneMapped: false, blending: THREE.AdditiveBlending,
+      }));
       mesh.visible = false;
+      mesh.add(core);
       this.scene.add(mesh);
-      this.rings.push({ mesh, mat, age: 0, maxAge: 0.35, maxScale: 2, active: false });
+      this.rings.push({ mesh, mat, core, age: 0, maxAge: 0.35, maxScale: 2, active: false });
     }
 
+    // Campaign/endless rewards span +1 to +8, with +1 extra on blocker break.
+    for (let value = 1; value <= 9; value++) getReinforcementTileTexture(value);
+    getMultiplierGateTexture(3);
     // 6. Left lane tile pool
-    const tileGeo = new THREE.BoxGeometry(2.72, 0.38, REINFORCEMENT_TILE_DEPTH);
+    const tileGeo = panelBox(2.72, 0.38, REINFORCEMENT_TILE_DEPTH);
     const tileSideMat = new THREE.MeshStandardMaterial({ color: 0x0369a1, roughness: 0.35 });
     for (let i = 0; i < MAX_REINFORCEMENT_TILES; i++) {
       const faceMat = new THREE.MeshStandardMaterial({
@@ -427,15 +416,33 @@ export class GameRenderer {
     this.scene.add(this.blockerGroup);
 
     // 8. Right lane two-choice weapon/stat/heal crates
+    const ribs: THREE.BufferGeometry[] = [];
+    for (const x of [-0.97, 0.97]) {
+      for (const z of [-1.03, 1.03]) {
+        ribs.push(new THREE.BoxGeometry(0.13, 1.97, 0.13).translate(x, 0.99, z),
+          new THREE.BoxGeometry(0.22, 0.18, 0.22).translate(x, 1.87, z));
+      }
+    }
+    const crateBox = panelBox(2.02, 1.92, 2.15);
+    const top = new THREE.MeshStandardMaterial({ map: createCrateTopTexture(), metalness: 0.37, roughness: 0.38 });
+    const corners = new THREE.Mesh(mergeParts(ribs), new THREE.MeshStandardMaterial({
+      color: 0xb3c2d4, metalness: 0.78, roughness: 0.26,
+    }));
+    const tray = new THREE.Mesh(new THREE.RingGeometry(0.66, 0.72, 24).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({
+        color: 0x59e4ff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
+      }));
+    tray.position.y = 2.04;
     this.cratePool = Array.from({ length: MAX_RIGHT_CRATES }, () => {
-      const visual = this.buildChoiceCrateVisual();
+      const visual = this.buildChoiceCrateVisual(crateBox, top);
+      visual.group.add(corners.clone(), tray.clone());
       this.scene.add(visual.group, visual.focusRing);
       return visual;
     });
 
-    // 9. Elites pool
+    const makeElite = createEliteVisualFactory();
     for (let i = 0; i < MAX_ELITES_POOL; i++) {
-      const ev = this.buildEliteVisual();
+      const ev = makeElite(createDynamicLabelCanvas(256, 72));
       ev.group.visible = false;
       this.scene.add(ev.group);
       this.elitePool.push(ev);
@@ -449,6 +456,10 @@ export class GameRenderer {
       this.gatePool.push(gv);
     }
 
+    // A first frame with zero instances would cache an empty bounding sphere.
+    for (const child of this.scene.children) {
+      if (child instanceof THREE.InstancedMesh) child.frustumCulled = false;
+    }
     this.resize();
   }
 
@@ -590,16 +601,16 @@ export class GameRenderer {
     this.scene.add(hemi);
 
     const dir = new THREE.DirectionalLight(0xffffff, 1.35);
-    dir.position.set(14, 28, 16);
+    dir.position.set(5, 28, 16);
     dir.castShadow = true;
-    dir.shadow.mapSize.width = 1024;
-    dir.shadow.mapSize.height = 1024;
+    dir.shadow.mapSize.width = 1536;
+    dir.shadow.mapSize.height = 1536;
     dir.shadow.camera.near = 5;
     dir.shadow.camera.far = 75;
-    dir.shadow.camera.left = -16;
-    dir.shadow.camera.right = 16;
-    dir.shadow.camera.top = 26;
-    dir.shadow.camera.bottom = -28;
+    dir.shadow.camera.left = -10;
+    dir.shadow.camera.right = 11;
+    dir.shadow.camera.top = 22;
+    dir.shadow.camera.bottom = -26;
     dir.shadow.bias = -0.001;
     this.scene.add(dir);
   }
@@ -609,33 +620,48 @@ export class GameRenderer {
     conveyorTex: THREE.CanvasTexture;
     hazardMat: THREE.MeshStandardMaterial;
   } {
+    const anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    const desertTex = createDesertTexture();
+    const roadTex = createRoadTexture();
+    const deckTex = createDeckTexture();
+    const hazardTex = createHazardStripeTexture();
+    const conveyorTex = createConveyorTexture();
+    const rightConveyorTex = createRightLaneTexture();
+    for (const tex of [desertTex, roadTex, deckTex, hazardTex, conveyorTex, rightConveyorTex]) {
+      tex.anisotropy = anisotropy;
+    }
+
     // Outer desert floor
     const desertGeo = new THREE.PlaneGeometry(90, 120);
     desertGeo.rotateX(-Math.PI / 2);
-    const desertMat = new THREE.MeshStandardMaterial({ color: 0xd9be8b, roughness: 0.95 });
+    const desertMat = new THREE.MeshStandardMaterial({ map: desertTex, roughness: 0.95 });
     const desert = new THREE.Mesh(desertGeo, desertMat);
     desert.position.set(0, -0.08, -10);
     desert.receiveShadow = true;
     this.scene.add(desert);
 
     // Decorative desert rocks along the outside
-    const rockGeo = new THREE.DodecahedronGeometry(0.85, 0);
-    const rockMat = new THREE.MeshStandardMaterial({ color: 0xb08d57, roughness: 0.9 });
+    const rocks: THREE.BufferGeometry[] = [];
+    const ridge: THREE.BufferGeometry[] = [];
     for (let i = 0; i < 18; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const rock = new THREE.Mesh(rockGeo, rockMat);
       const scale = 0.7 + ((i * 37) % 10) * 0.12;
-      rock.scale.set(scale * 1.2, scale * 0.7, scale);
-      rock.position.set(side * (8.2 + ((i * 19) % 7)), scale * 0.25, -34 + i * 2.8);
-      rock.rotation.y = i * 1.1;
-      this.scene.add(rock);
+      rocks.push(new THREE.DodecahedronGeometry(0.85)
+        .scale(scale * 1.2, scale * 0.7, scale).rotateY(i * 1.1)
+        .translate(side * (8.2 + ((i * 19) % 7)), scale * 0.25, -34 + i * 2.8));
+      const height = 4 + (i * 7 % 9);
+      ridge.push(new THREE.CylinderGeometry(2, 5, height, 6)
+        .rotateY(i).translate((i - 8.5) * 4.2, height / 2 - 0.2, -50 - i % 4));
     }
+    this.scene.add(
+      new THREE.Mesh(mergeParts(rocks), new THREE.MeshStandardMaterial({ color: 0xb47750 })),
+      new THREE.Mesh(mergeParts(ridge), new THREE.MeshStandardMaterial({ color: 0x965448, flatShading: true })),
+    );
 
     const trackLength = 54;
     const trackCenterZ = -13;
 
     // Left Lane (Conveyor)
-    const conveyorTex = createConveyorTexture();
     const leftW = LEFT_LANE_MAX_X - LEFT_LANE_MIN_X;
     const leftGeo = new THREE.PlaneGeometry(leftW, trackLength);
     leftGeo.rotateX(-Math.PI / 2);
@@ -653,14 +679,13 @@ export class GameRenderer {
     centerGeo.rotateX(-Math.PI / 2);
     const centerPlane = new THREE.Mesh(
       centerGeo,
-      new THREE.MeshStandardMaterial({ map: createRoadTexture(), roughness: 0.82 }),
+      new THREE.MeshStandardMaterial({ map: roadTex, roughness: 0.82 }),
     );
     centerPlane.position.set(CENTER_LANE_CENTER_X, 0.01, trackCenterZ);
     centerPlane.receiveShadow = true;
     this.scene.add(centerPlane);
 
     // Right Lane (Weapon Bay)
-    const rightConveyorTex = createRightLaneTexture();
     const rightW = RIGHT_LANE_MAX_X - RIGHT_LANE_MIN_X;
     const rightGeo = new THREE.PlaneGeometry(rightW, trackLength);
     rightGeo.rotateX(-Math.PI / 2);
@@ -676,7 +701,7 @@ export class GameRenderer {
     const totalW = WORLD_MAX_X - WORLD_MIN_X + 0.2;
     const deckGeo = new THREE.PlaneGeometry(totalW, 10.5);
     deckGeo.rotateX(-Math.PI / 2);
-    const deckMat = new THREE.MeshStandardMaterial({ color: 0xc2b299, roughness: 0.85 });
+    const deckMat = new THREE.MeshStandardMaterial({ map: deckTex, roughness: 0.85 });
     const deck = new THREE.Mesh(deckGeo, deckMat);
     deck.position.set(WORLD_CENTER_X, 0.015, DEFENSE_LINE_Z + 5.2);
     deck.receiveShadow = true;
@@ -688,31 +713,50 @@ export class GameRenderer {
       roughness: 0.4,
       metalness: 0.25,
     });
-    const innerRailLen = 47;
-    const innerRailGeo = new THREE.BoxGeometry(0.18, 0.42, innerRailLen);
-    for (const rx of [LEFT_LANE_MAX_X, CENTER_LANE_MAX_X]) {
-      const rail = new THREE.Mesh(innerRailGeo, railMat);
-      rail.position.set(rx, 0.21, DEFENSE_LINE_Z - innerRailLen / 2);
-      rail.castShadow = true;
-      rail.receiveShadow = true;
-      this.scene.add(rail);
+    const rails: THREE.BufferGeometry[] = [];
+    const lights: THREE.BufferGeometry[] = [];
+    for (const x of [LEFT_LANE_MIN_X - 0.16, LEFT_LANE_MAX_X, CENTER_LANE_MAX_X, RIGHT_LANE_MAX_X + 0.16]) {
+      const end = x < WORLD_MIN_X || x > WORLD_MAX_X ? 18 : DEFENSE_LINE_Z;
+      for (const y of [0.14, 0.4]) {
+        rails.push(new THREE.BoxGeometry(0.15, 0.12, end + 40).translate(x, y, (end - 40) / 2));
+      }
+      for (let z = end; z >= -40; z -= 3) {
+        rails.push(new THREE.BoxGeometry(0.22, 0.52, 0.26).translate(x, 0.26, z));
+        lights.push(new THREE.BoxGeometry(0.18, 0.07, 0.22).translate(x, 0.55, z));
+      }
     }
+    const steel = new THREE.Mesh(mergeParts(rails), railMat);
+    steel.castShadow = steel.receiveShadow = true;
+    this.scene.add(steel, new THREE.Mesh(mergeParts(lights),
+      new THREE.MeshBasicMaterial({ color: 0xffad32, toneMapped: false })));
 
-    // Outer walls spanning full length including player zone
-    const outerRailLen = 58;
-    const outerRailGeo = new THREE.BoxGeometry(0.32, 0.55, outerRailLen);
-    for (const rx of [LEFT_LANE_MIN_X - 0.16, RIGHT_LANE_MAX_X + 0.16]) {
-      const rail = new THREE.Mesh(outerRailGeo, railMat);
-      rail.position.set(rx, 0.275, -11);
-      rail.castShadow = true;
-      rail.receiveShadow = true;
-      this.scene.add(rail);
+    const arch = [new THREE.BoxGeometry(3.8, 0.64, 1.2).translate(0, 4.92, 0)];
+    const rift: THREE.BufferGeometry[] = [];
+    // A broken, tapering seam between the steel uprights.
+    for (let i = 0; i < 12; i++) {
+      const y = (i + 0.5) * 0.39;
+      const width = 0.28 + 0.52 * Math.sin(y * 0.66);
+      rift.push(new THREE.PlaneGeometry(width, 0.56).rotateZ(Math.cos(i * 2) * 0.5)
+        .translate(0.18 * Math.sin(i * 1.5), y, -0.5));
     }
+    for (const side of [-1, 1]) {
+      arch.push(new THREE.BoxGeometry(0.66, 4, 1.2).translate(side * 2.68, 2, 0),
+        new THREE.BoxGeometry(0.7, 1.85, 1.2).rotateZ(side * 0.77).translate(side * 2.2, 4.32, 0));
+      rift.push(new THREE.BoxGeometry(0.18, 3.4, 0.12).translate(side * 2.68, 2, 0.6));
+    }
+    const portal = new THREE.Group();
+    portal.add(new THREE.Mesh(mergeParts(arch), new THREE.MeshStandardMaterial({
+      color: 0x293144, metalness: 0.65, roughness: 0.36,
+    })), new THREE.Mesh(mergeParts(rift), new THREE.MeshBasicMaterial({
+      color: 0xff421a, toneMapped: false, fog: false,
+    })));
+    portal.position.set(CENTER_LANE_CENTER_X, 0, -39.5);
+    this.scene.add(portal);
 
     // Yellow-black hazard stripe defense line across all 3 lanes
     const hazardGeo = new THREE.BoxGeometry(totalW, 0.08, 0.82);
     const hazardMat = new THREE.MeshStandardMaterial({
-      map: createHazardStripeTexture(),
+      map: hazardTex,
       roughness: 0.45,
       emissive: new THREE.Color(0x000000),
     });
@@ -731,10 +775,10 @@ export class GameRenderer {
       map: this.blockerFaceCanvas.texture,
       roughness: 0.25,
     });
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(2.96, 1.35, 1.15), [
+    const mesh = new THREE.Mesh(panelBox(2.96, 1.35, 1.15), [
       sideMat,
       sideMat,
-      faceMat,
+      new THREE.MeshStandardMaterial({ color: 0x8aa1bd, metalness: 0.74, roughness: 0.33 }),
       sideMat,
       faceMat,
       sideMat,
@@ -742,12 +786,17 @@ export class GameRenderer {
     mesh.position.y = 0.68;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-    g.add(mesh);
+    const pillars: THREE.BufferGeometry[] = [];
+    for (const x of [-1.43, 1.43]) {
+      pillars.push(new THREE.BoxGeometry(0.21, 1.59, 1.26).translate(x, 0.8, 0),
+        new THREE.BoxGeometry(0.32, 0.26, 1.38).translate(x, 0.15, 0));
+    }
+    g.add(mesh, new THREE.Mesh(mergeParts(pillars), mesh.material[2]));
     g.position.set(LEFT_LANE_CENTER_X, 0, LEFT_BLOCKER_Z);
     return g;
   }
 
-  private buildChoiceCrateVisual(): CrateVisual {
+  private buildChoiceCrateVisual(geometry: THREE.BoxGeometry, top: THREE.MeshStandardMaterial): CrateVisual {
     const g = new THREE.Group();
     const faceCanvas = createDynamicLabelCanvas(256, 256);
     const sideMat = new THREE.MeshStandardMaterial({
@@ -759,10 +808,10 @@ export class GameRenderer {
       map: faceCanvas.texture,
       roughness: 0.25,
     });
-    const box = new THREE.Mesh(new THREE.BoxGeometry(2.02, 1.92, 2.15), [
+    const box = new THREE.Mesh(geometry, [
       sideMat,
       sideMat,
-      faceMat,
+      top,
       sideMat,
       faceMat,
       sideMat,
@@ -798,67 +847,13 @@ export class GameRenderer {
       previewSlot,
       focusRing,
       focusRingMat,
-      lastPreviewKey: '',
-      lastFaceKey: '',
-    };
-  }
-
-  private buildEliteVisual(): EliteVisual {
-    const group = new THREE.Group();
-
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: 0xfacc15,
-      roughness: 0.35,
-      metalness: 0.1,
-    });
-    const accentMat = new THREE.MeshStandardMaterial({
-      color: 0xdc2626,
-      roughness: 0.4,
-    });
-
-    // Hulking torso
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(1.45, 1.45, 1.1), bodyMat);
-    torso.position.y = 1.15;
-    torso.castShadow = true;
-    group.add(torso);
-
-    // Head
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.65, 0.72), bodyMat);
-    head.position.set(0, 2.08, 0.1);
-    head.castShadow = true;
-    group.add(head);
-
-    // Angry red visor
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.18, 0.18), accentMat);
-    visor.position.set(0, 2.12, 0.44);
-    group.add(visor);
-
-    // Shoulder pads & fists
-    const armGeo = new THREE.BoxGeometry(0.52, 1.25, 0.56);
-    const leftArm = new THREE.Mesh(armGeo, accentMat);
-    leftArm.position.set(-0.98, 1.05, 0.18);
-    leftArm.castShadow = true;
-    const rightArm = new THREE.Mesh(armGeo, accentMat);
-    rightArm.position.set(0.98, 1.05, 0.18);
-    rightArm.castShadow = true;
-    group.add(leftArm, rightArm);
-
-    // Billboard HP bar sprite
-    const hpCanvas = createDynamicLabelCanvas(256, 72);
-    const hpSprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({ map: hpCanvas.texture, transparent: true, depthTest: false }),
-    );
-    hpSprite.scale.set(2.8, 0.78, 1);
-    hpSprite.position.set(0, 3.15, 0);
-    group.add(hpSprite);
-
-    return {
-      group,
-      bodyMat,
-      hpCanvas,
-      hpSprite,
-      lastHpDrawn: -1,
-      lastIsBoss: false,
+      kind: null,
+      level: 0,
+      lastHp: -1,
+      lastMaxHp: -1,
+      lastTitle: '',
+      lastTag: '',
+      lastFocused: false,
     };
   }
 
@@ -908,83 +903,72 @@ export class GameRenderer {
     const slots = state.squadSlots;
     const glow = state.upgradeGlowTimer > 0 ? Math.sin(this.elapsedRender * 28) * 0.5 + 0.5 : 0;
 
-    this.squadBodyInst.count = slots.length;
-    this.squadBarrelInst.count = slots.length;
+    const kind = getSquadWeaponArchetype(state.weaponTier, state.overdriveLevel);
+    this.squadWeaponInst.geometry = this.squadGeos.weapons[kind];
+    if (this.lastOverdrive !== state.overdriveLevel) {
+      this.lastOverdrive = state.overdriveLevel;
+      if (this.lastOverdrive > 0) this.overdriveColor = getOverdriveMeta(this.lastOverdrive).color;
+    }
+    const accent = state.overdriveLevel > 0 ? this.overdriveColor : WEAPONS[state.weaponTier].bulletColor;
+    this.squadBodyInst.count = this.squadVisorInst.count = this.squadWeaponInst.count = slots.length;
+    let goldCount = 0;
     let muzzleCount = 0;
-
+    const tilt = state.playerTilt * 0.45;
+    const formationScale = Math.max(0.57, 1 - (slots.length - 1) * 0.036);
     for (let i = 0; i < slots.length; i++) {
       const slot = slots[i];
-      const scale = slot.isGold ? 1.26 : 1.0;
-      const recoilZ = slot.recoil * 0.16;
-
-      // Body
-      this.dummy.position.set(slot.x, 0.32 * scale, slot.z + recoilZ * 0.5);
-      this.dummy.rotation.set(0, 0, state.playerTilt);
-      this.dummy.scale.set(scale, scale * (1 - slot.recoil * 0.08), scale);
+      const scale = slot.isGold ? Math.max(0.91, formationScale * 1.22) : formationScale;
+      const pitch = slot.recoil * 0.2;
+      this.dummy.position.set(slot.x, 0, slot.z + pitch * 0.4);
+      this.dummy.rotation.set(pitch * 0.32, 0, tilt);
+      this.dummy.scale.setScalar(scale);
       this.dummy.updateMatrix();
       this.squadBodyInst.setMatrixAt(i, this.dummy.matrix);
-
-      if (glow > 0.35) {
-        this.tmpColor.setHex(0xfef08a);
-      } else if (slot.isGold) {
-        this.tmpColor.setHex(0xf59e0b);
-      } else {
-        this.tmpColor.setHex(0x38bdf8);
-      }
+      this.squadVisorInst.setMatrixAt(i, this.dummy.matrix);
+      if (slot.isGold) this.squadGoldAccInst.setMatrixAt(goldCount++, this.dummy.matrix);
+      this.tmpColor.setHex(glow > 0.35 ? 0xfef08a : slot.isGold ? 0xf59e0b : 0x199cf5);
       this.squadBodyInst.setColorAt(i, this.tmpColor);
 
-      // Barrel evolves in size & accent color with weapon tier + overdrive level
-      const tierGrowth = Math.min(1.65, 1 + state.weaponTier * 0.065 + state.overdriveLevel * 0.05);
-      const barrelLen = Math.min(1.85, 1 + state.weaponTier * 0.09 + state.overdriveLevel * 0.06);
-      const barrelZ = slot.z - 0.34 * scale * barrelLen * 0.8 + recoilZ;
-      this.dummy.position.set(slot.x, 0.44 * scale, barrelZ);
-      this.dummy.rotation.set(0, 0, state.playerTilt);
-      this.dummy.scale.set(scale * tierGrowth * 0.9, scale * tierGrowth * 0.9, scale * barrelLen);
+      this.dummy.position.set(slot.x + (0.26 - tilt * 0.56) * scale, 0.59 * scale, slot.z - 0.16 * scale + pitch * 0.7);
+      this.dummy.rotation.set(pitch, 0, tilt);
       this.dummy.updateMatrix();
-      this.squadBarrelInst.setMatrixAt(i, this.dummy.matrix);
+      this.squadWeaponInst.setMatrixAt(i, this.dummy.matrix);
+      this.tmpColor.setHex(kind === 'rifle' ? 0x243549 : accent);
+      this.squadWeaponInst.setColorAt(i, this.tmpColor);
 
-      if (state.overdriveLevel > 0) {
-        this.tmpColor.setHex(getOverdriveMeta(state.overdriveLevel).color);
-      } else if (state.weaponTier >= 2) {
-        this.tmpColor.setHex(WEAPONS[state.weaponTier].bulletColor);
-      } else {
-        this.tmpColor.setHex(0x1e293b);
-      }
-      this.squadBarrelInst.setColorAt(i, this.tmpColor);
-
-      // Crisp muzzle flash right at barrel tip on fresh shot recoil
       if (slot.recoil > 0.72 && state.phase === 'playing' && !state.paused) {
-        const flashIntensity = (slot.recoil - 0.72) / 0.28;
-        const flashScale = (0.55 + flashIntensity * 0.9) * scale;
-        this.dummy.position.set(slot.x, 0.46 * scale, barrelZ - 0.38 * scale * barrelLen);
-        this.dummy.rotation.set(this.elapsedRender * 25 + i, this.elapsedRender * 19, 0);
+        const flashScale = (0.55 + (slot.recoil - 0.72) * 3.2) * scale;
+        this.dummy.position.set(0, 0, -0.84).applyMatrix4(this.dummy.matrix);
+        this.dummy.rotation.set(-0.55, 0, this.elapsedRender * 25 + i);
         this.dummy.scale.set(flashScale, flashScale, flashScale * 1.45);
         this.dummy.updateMatrix();
         this.muzzleInst.setMatrixAt(muzzleCount, this.dummy.matrix);
-        this.tmpColor.setHex(state.weaponTier >= 3 ? WEAPONS[state.weaponTier].bulletColor : 0xfef08a);
-        this.muzzleInst.setColorAt(muzzleCount, this.tmpColor);
-        muzzleCount++;
+        this.tmpColor.setHex(state.weaponTier >= 3 ? accent : 0xfef08a);
+        this.muzzleInst.setColorAt(muzzleCount++, this.tmpColor);
       }
     }
-
-    this.squadBodyInst.instanceMatrix.needsUpdate = true;
-    if (this.squadBodyInst.instanceColor) this.squadBodyInst.instanceColor.needsUpdate = true;
-    this.squadBarrelInst.instanceMatrix.needsUpdate = true;
-    if (this.squadBarrelInst.instanceColor) this.squadBarrelInst.instanceColor.needsUpdate = true;
+    this.squadGoldAccInst.count = goldCount;
     this.muzzleInst.count = muzzleCount;
+    this.squadBodyInst.instanceMatrix.needsUpdate = true;
+    this.squadVisorInst.instanceMatrix.needsUpdate = true;
+    this.squadGoldAccInst.instanceMatrix.needsUpdate = true;
+    this.squadWeaponInst.instanceMatrix.needsUpdate = true;
     this.muzzleInst.instanceMatrix.needsUpdate = true;
-    if (this.muzzleInst.instanceColor) this.muzzleInst.instanceColor.needsUpdate = true;
+    this.squadBodyInst.instanceColor!.needsUpdate = true;
+    this.squadWeaponInst.instanceColor!.needsUpdate = true;
+    this.muzzleInst.instanceColor!.needsUpdate = true;
   }
 
   private syncEnemies(state: SimState): void {
     let mobCount = 0;
     let armorCount = 0;
-    const elites: Enemy[] = [];
+    let eliteCount = 0;
+    let heavyCount = 0;
 
     for (let i = 0; i < state.enemies.length; i++) {
       const e = state.enemies[i];
       if (e.kind !== 'mob') {
-        elites.push(e);
+        if (eliteCount < this.elitePool.length) this.syncElite(this.elitePool[eliteCount++], e);
         continue;
       }
 
@@ -1055,14 +1039,10 @@ export class GameRenderer {
         this.mobEyesInst.setColorAt(mobCount, this.tmpColor);
       }
 
-      // Render spiked armor + vanguard shield for Tier >= 1 or Heavy Vanguard mobs
-      if (tier >= 1 || isHeavy) {
-        if (isHeavy) {
-          // Slightly larger prominent heavy armor/shield silhouette
-          this.dummy.scale.set(sx * 1.12, sy * 1.06, sz * 1.14);
-          this.dummy.updateMatrix();
-        }
-        this.mobArmorInst.setMatrixAt(armorCount, this.dummy.matrix);
+      if (isHeavy || tier >= 1) {
+        const pool = isHeavy ? this.mobHeavyInst : this.mobArmorInst;
+        const index = isHeavy ? heavyCount++ : armorCount++;
+        pool.setMatrixAt(index, this.dummy.matrix);
         if (e.hitFlash > 0) {
           this.tmpColor.setHex(0xffffff);
         } else if (isHeavy) {
@@ -1074,13 +1054,19 @@ export class GameRenderer {
         } else {
           this.tmpColor.setHex(0x312e81);
         }
-        this.mobArmorInst.setColorAt(armorCount, this.tmpColor);
-        armorCount++;
+        pool.setColorAt(index, this.tmpColor);
       }
 
+      this.dummy.position.set(e.x, 0.025, e.z);
+      this.dummy.rotation.set(0, 0, 0);
+      this.dummy.scale.set(sx, 1, sz);
+      this.dummy.updateMatrix();
+      this.mobShadowInst.setMatrixAt(mobCount, this.dummy.matrix);
       mobCount++;
     }
 
+    this.mobShadowInst.count = mobCount;
+    this.mobShadowInst.instanceMatrix.needsUpdate = true;
     this.mobBodyInst.count = mobCount;
     this.mobBodyInst.instanceMatrix.needsUpdate = true;
     if (this.mobBodyInst.instanceColor) this.mobBodyInst.instanceColor.needsUpdate = true;
@@ -1097,65 +1083,82 @@ export class GameRenderer {
     this.mobArmorInst.instanceMatrix.needsUpdate = true;
     if (this.mobArmorInst.instanceColor) this.mobArmorInst.instanceColor.needsUpdate = true;
 
-    // Sync Elites & Boss
-    for (let i = 0; i < this.elitePool.length; i++) {
-      const vis = this.elitePool[i];
-      const e = elites[i];
-      if (!e) {
-        vis.group.visible = false;
-        continue;
-      }
-      vis.group.visible = true;
-      const isBoss = e.kind === 'boss';
-      const baseScale = isBoss ? 1.38 : 0.98;
-      const stomp = Math.abs(Math.sin(e.wobblePhase)) * 0.18;
-      vis.group.position.set(e.x, stomp, e.z);
-      vis.group.rotation.z = Math.sin(e.wobblePhase) * 0.08;
-      vis.group.scale.setScalar(baseScale);
+    this.mobHeavyInst.count = heavyCount;
+    this.mobHeavyInst.instanceMatrix.needsUpdate = true;
+    this.mobHeavyInst.instanceColor!.needsUpdate = true;
+    for (let i = eliteCount; i < this.elitePool.length; i++) this.elitePool[i].group.visible = false;
+  }
 
-      if (e.hitFlash > 0) {
-        vis.bodyMat.color.setHex(0xffffff);
-        vis.bodyMat.emissive.setHex(0x666666);
+  private syncElite(vis: EliteVisual, e: Enemy): void {
+    vis.group.visible = true;
+    const isBoss = e.kind === 'boss';
+    const baseScale = isBoss ? 1.38 : 0.98;
+    const stride = Math.sin(e.wobblePhase);
+    const stomp = Math.abs(stride) * 0.085;
+    vis.group.position.set(e.x, stomp, e.z);
+    vis.group.scale.setScalar(baseScale);
+    vis.leftLegPivot.rotation.x = stride * 0.49;
+    vis.rightLegPivot.rotation.x = -stride * 0.49;
+    vis.leftArmPivot.rotation.x = -0.22 - stride * 0.4;
+    vis.rightArmPivot.rotation.x = -0.22 + stride * 0.4;
+    vis.bossExtras.visible = vis.bossAuraMesh.visible = isBoss;
+    vis.hpSprite.position.y = isBoss ? 3.86 : 3.16;
+    if (isBoss) {
+      vis.bossExtras.rotation.y = stride * 0.09;
+      vis.bossAuraMesh.position.y = (0.05 - stomp) / baseScale;
+      vis.bossAuraMesh.rotation.y = this.elapsedRender * 1.3;
+      vis.bossAuraMesh.scale.set(1.12, 1, 0.88);
+      vis.bossAuraMat.opacity = 0.8 + 0.2 * Math.sin(this.elapsedRender * 5);
+    }
+    vis.coreMat.emissiveIntensity = e.hp <= e.maxHp * 0.35 ? 2.5 + 2 * Math.sin(this.elapsedRender * 16) : 0.9;
+
+    if (e.hitFlash > 0) {
+      vis.bodyMat.color.setHex(0xffffff);
+      vis.bodyMat.emissive.setHex(0x666666);
+    } else {
+      const hpRatio = e.hp / Math.max(1, e.maxHp);
+      vis.bodyMat.color.setHex(isBoss ? 0xf97316 : 0xfacc15);
+      if (hpRatio <= 0.35) {
+        // Low-HP enrage crimson pulse
+        const rage = 0.25 + 0.55 * (Math.sin(this.elapsedRender * 16) * 0.5 + 0.5);
+        vis.bodyMat.emissive.setRGB(rage, rage * 0.14, 0.04);
       } else {
-        const hpRatio = e.hp / Math.max(1, e.maxHp);
-        vis.bodyMat.color.setHex(isBoss ? 0xf97316 : 0xfacc15);
-        if (hpRatio <= 0.35) {
-          // Low-HP enrage crimson pulse
-          const rage = 0.25 + 0.55 * (Math.sin(this.elapsedRender * 16) * 0.5 + 0.5);
-          vis.bodyMat.emissive.setRGB(rage, rage * 0.14, 0.04);
-        } else {
-          vis.bodyMat.emissive.setHex(0x000000);
-        }
+        vis.bodyMat.emissive.setHex(0x000000);
       }
+    }
 
-      const hpInt = Math.ceil(e.hp);
-      if (hpInt !== vis.lastHpDrawn || isBoss !== vis.lastIsBoss) {
-        vis.lastHpDrawn = hpInt;
-        vis.lastIsBoss = isBoss;
-        drawEliteHpBar(vis.hpCanvas, e.hp, e.maxHp, isBoss);
-      }
+    const hpInt = Math.ceil(e.hp);
+    if (hpInt !== vis.lastHpDrawn || isBoss !== vis.lastIsBoss) {
+      vis.lastHpDrawn = hpInt;
+      vis.lastIsBoss = isBoss;
+      drawEliteHpBar(vis.hpCanvas, e.hp, e.maxHp, isBoss);
     }
   }
 
   private syncBullets(state: SimState): void {
     const count = Math.min(state.bullets.length, MAX_BULLETS);
-    this.bulletInst.count = count;
+    for (const style of BULLET_STYLES) this.bulletInst[style].count = 0;
 
     for (let i = 0; i < count; i++) {
       const b = state.bullets[i];
       const yaw = Math.atan2(b.vx, b.vz);
       this.dummy.position.set(b.x, 0.56, b.z);
       this.dummy.rotation.set(0, yaw, 0);
-      this.dummy.scale.set(b.radius * 2, b.radius * 1.6, b.length);
+      const style = classifyBulletVisual(b);
+      const pool = this.bulletInst[style];
+      if (style === 'orb') this.dummy.scale.setScalar(b.radius * 3.4);
+      else this.dummy.scale.set(b.radius * 2, b.radius * 1.6, b.length);
       this.dummy.updateMatrix();
-      this.bulletInst.setMatrixAt(i, this.dummy.matrix);
-
+      pool.setMatrixAt(pool.count, this.dummy.matrix);
       this.tmpColor.setHex(b.color);
-      this.bulletInst.setColorAt(i, this.tmpColor);
+      pool.setColorAt(pool.count++, this.tmpColor);
     }
-
-    this.bulletInst.instanceMatrix.needsUpdate = true;
-    if (this.bulletInst.instanceColor) this.bulletInst.instanceColor.needsUpdate = true;
+    for (const style of BULLET_STYLES) {
+      const pool = this.bulletInst[style];
+      if (!pool.count) continue;
+      pool.instanceMatrix.needsUpdate = true;
+      pool.instanceColor!.needsUpdate = true;
+    }
   }
 
   private syncLeftLane(state: SimState): void {
@@ -1182,9 +1185,8 @@ export class GameRenderer {
     if (b.active) {
       const shakeX = b.shake > 0 ? Math.sin(this.elapsedRender * 65) * b.shake * 0.18 : 0;
       this.blockerGroup.position.set(b.x + shakeX, 0, b.z);
-      const hpInt = Math.ceil(b.hp);
-      if (hpInt !== this.blockerLastHp) {
-        this.blockerLastHp = hpInt;
+      if (b.hp !== this.blockerLastHp) {
+        this.blockerLastHp = b.hp;
         drawBlockerFace(this.blockerFaceCanvas, b.hp, b.maxHp);
       }
     } else {
@@ -1233,14 +1235,29 @@ export class GameRenderer {
 
   private syncRightCrate(state: SimState): void {
     for (const vis of this.cratePool) {
-      if (vis.boundCrateId !== null && !state.crates.some(c => c.id === vis.boundCrateId)) {
+      if (vis.boundCrateId === null) continue;
+      let present = false;
+      for (const crate of state.crates) {
+        if (crate.id === vis.boundCrateId) {
+          present = true;
+          break;
+        }
+      }
+      if (!present) {
         vis.boundCrateId = null;
         vis.group.visible = vis.focusRing.visible = false;
       }
     }
     for (const crate of state.crates) {
-      const vis = this.cratePool.find(v => v.boundCrateId === crate.id)
-        ?? this.cratePool.find(v => v.boundCrateId === null)!;
+      let vis: CrateVisual | undefined;
+      for (const candidate of this.cratePool) {
+        if (candidate.boundCrateId === crate.id) {
+          vis = candidate;
+          break;
+        }
+        if (!vis && candidate.boundCrateId === null) vis = candidate;
+      }
+      if (!vis) throw new Error('Crate visual pool exhausted');
       vis.boundCrateId = crate.id;
       vis.group.visible = true;
       vis.focusRing.position.set(crate.x, 0.14, crate.z);
@@ -1276,27 +1293,24 @@ export class GameRenderer {
       vis.previewSlot.rotation.y = this.elapsedRender * 2.1 + i * 1.1;
       vis.previewSlot.position.y = 2.72 + Math.sin(this.elapsedRender * 4.2 + i * 1.4) * 0.14;
 
-      const previewKey = `${crate.visualKind}:${crate.overdriveLevel}:${crate.overdriveVariant ?? ''}`;
-      if (vis.lastPreviewKey !== previewKey) {
-        vis.lastPreviewKey = previewKey;
-        // Preview geometry is local to each model. Materials are shared.
-        vis.previewSlot.traverse(node => {
-          if (node instanceof THREE.Mesh) node.geometry.dispose();
-        });
+      const changed = vis.kind !== crate.visualKind || vis.level !== crate.overdriveLevel
+        || vis.variant !== crate.overdriveVariant;
+      if (changed) {
+        vis.kind = crate.visualKind;
+        vis.level = crate.overdriveLevel;
+        vis.variant = crate.overdriveVariant;
         vis.previewSlot.clear();
-        vis.previewSlot.add(
-          buildCratePreviewModel(
-            crate.visualKind as CratePreviewKind,
-            crate.overdriveLevel,
-            crate.overdriveVariant,
-          ),
-        );
+        vis.previewSlot.add(getCachedCratePreviewModel(vis.kind, vis.level, vis.variant));
       }
 
       const hpInt = Math.ceil(crate.hp);
-      const faceKey = `${hpInt}:${crate.maxHp}:${crate.tag}:${crate.title}:${crate.rewardKind}:${crate.isOverdrive}:${isFocused}`;
-      if (vis.lastFaceKey !== faceKey) {
-        vis.lastFaceKey = faceKey;
+      if (changed || hpInt !== vis.lastHp || crate.maxHp !== vis.lastMaxHp || isFocused !== vis.lastFocused
+        || crate.title !== vis.lastTitle || crate.tag !== vis.lastTag) {
+        vis.lastHp = hpInt;
+        vis.lastMaxHp = crate.maxHp;
+        vis.lastTitle = crate.title;
+        vis.lastTag = crate.tag;
+        vis.lastFocused = isFocused;
         drawCrateFace(
           vis.faceCanvas,
           crate.hp,
@@ -1345,6 +1359,8 @@ export class GameRenderer {
       r.maxScale = maxScale;
       r.mat.color.setHex(colorHex);
       r.mat.opacity = 0.9;
+      r.core.material.color.copy(r.mat.color).multiplyScalar(2.4);
+      r.core.material.opacity = 1;
       r.mesh.position.set(x, 0.16, z);
       r.mesh.scale.setScalar(0.2);
       r.mesh.visible = true;
@@ -1405,6 +1421,7 @@ export class GameRenderer {
       const eased = 1 - Math.pow(1 - t, 3);
       r.mesh.scale.setScalar(0.2 + eased * r.maxScale);
       r.mat.opacity = (1 - t) * 0.85;
+      r.core.material.opacity = (1 - t) ** 2;
     }
   }
 }

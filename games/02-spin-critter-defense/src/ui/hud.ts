@@ -40,6 +40,36 @@ const AFFIX_LABELS: Record<EnhanceAffixStat, string> = {
   critMultiplier: '爆伤',
 };
 
+export function formatEnhanceButtonState(
+  pet: Pick<Pet, 'tier' | 'enhanceCountAtTier' | 'enhancements'>,
+  crystals: number,
+  running: boolean,
+): { main: string; sub: string; disabled: boolean } {
+  if (pet.enhancements.totalSuccesses >= MAX_ENHANCE_TOTAL_STACKS) {
+    return {
+      main: '✨ 总强化已达上限',
+      sub: `总强化 ${pet.enhancements.totalSuccesses}/${MAX_ENHANCE_TOTAL_STACKS} · 已达全局上限`,
+      disabled: true,
+    };
+  }
+  if (pet.enhanceCountAtTier >= MAX_ENHANCE_PER_TIER) {
+    return {
+      main: '✨ 本阶已强化满',
+      sub: pet.tier >= MAX_PET_TIER
+        ? '已达满阶满强化'
+        : `进度 ${MAX_ENHANCE_PER_TIER}/${MAX_ENHANCE_PER_TIER} · 进化后重置`,
+      disabled: true,
+    };
+  }
+  const cost = getEnhanceCost(pet.tier);
+  const ratePct = Math.round(getEnhanceSuccessRate(pet.tier) * 100);
+  return {
+    main: `✨ 随机强化 · 💎 ${cost}`,
+    sub: `成功率 ${ratePct}% · 本阶 ${pet.enhanceCountAtTier}/${MAX_ENHANCE_PER_TIER}`,
+    disabled: !running || crystals < cost,
+  };
+}
+
 function formatStars(count: number): string {
   return '★'.repeat(count) + '☆'.repeat(3 - count);
 }
@@ -490,22 +520,10 @@ export class HudController {
     this.tpLockHint.classList.add('hidden');
     this.btnEnhance.classList.remove('hidden');
 
-    const cost = getEnhanceCost(pet.tier);
-    const ratePct = Math.round(getEnhanceSuccessRate(pet.tier) * 100);
-    const maxed = pet.enhanceCountAtTier >= MAX_ENHANCE_PER_TIER || pet.enhancements.totalSuccesses >= MAX_ENHANCE_TOTAL_STACKS;
-    const running = state.phase === 'running';
-
-    if (maxed) {
-      this.btnEnhanceMain.textContent = '✨ 本阶已强化满';
-      this.btnEnhanceSub.textContent = pet.tier >= MAX_PET_TIER
-        ? '已达满阶满强化'
-        : `进度 ${MAX_ENHANCE_PER_TIER}/${MAX_ENHANCE_PER_TIER} · 进化后重置`;
-      this.btnEnhance.disabled = true;
-    } else {
-      this.btnEnhanceMain.textContent = `✨ 随机强化 · 💎 ${cost}`;
-      this.btnEnhanceSub.textContent = `成功率 ${ratePct}% · 本阶 ${pet.enhanceCountAtTier}/${MAX_ENHANCE_PER_TIER}`;
-      this.btnEnhance.disabled = !running || state.crystals < cost;
-    }
+    const button = formatEnhanceButtonState(pet, state.crystals, state.phase === 'running');
+    this.btnEnhanceMain.textContent = button.main;
+    this.btnEnhanceSub.textContent = button.sub;
+    this.btnEnhance.disabled = button.disabled;
   }
 
   private updateSkillButton(skill: Skill, state: Readonly<GameState>, isAiming: boolean): void {

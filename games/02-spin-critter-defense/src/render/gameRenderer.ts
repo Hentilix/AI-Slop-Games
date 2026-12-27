@@ -32,6 +32,14 @@ import {
   type AssetAtlas,
 } from './assetLoader.ts';
 
+export function classifyDragTargetAction(
+  draggedTier: number,
+  occupantTier: number | null,
+): 'empty' | 'merge' | 'swap' {
+  if (occupantTier === null) return 'empty';
+  return occupantTier === draggedTier && draggedTier < MAX_PET_TIER ? 'merge' : 'swap';
+}
+
 export interface DragState {
   petId: number;
   petTier: number;
@@ -765,19 +773,15 @@ export class GameRenderer {
     ctx.arc(cx, cy, orbitRadius, 0, Math.PI * 2);
     ctx.clip();
 
-    if (slotElevation === 1) {
-      // Opposite elevation (e0 valley) blind fill across whole circle, then overwrite plateau with warm gold
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.11)';
-      ctx.fillRect(cx - orbitRadius, cy - orbitRadius, orbitRadius * 2, orbitRadius * 2);
-      ctx.clearRect(0, 0, 0, 0);
-      ctx.fillStyle = 'rgba(250, 204, 21, 0.14)';
-      ctx.fillRect(plateau.x, plateau.y, plateau.width, plateau.height);
-    } else {
-      ctx.fillStyle = 'rgba(250, 204, 21, 0.10)';
-      ctx.fillRect(cx - orbitRadius, cy - orbitRadius, orbitRadius * 2, orbitRadius * 2);
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.14)';
-      ctx.fillRect(plateau.x, plateau.y, plateau.width, plateau.height);
-    }
+    const reachableFill = 'rgba(250, 204, 21, 0.14)';
+    const blindFill = 'rgba(239, 68, 68, 0.12)';
+    ctx.fillStyle = slotElevation === 1 ? reachableFill : blindFill;
+    ctx.fillRect(plateau.x, plateau.y, plateau.width, plateau.height);
+    ctx.fillStyle = slotElevation === 0 ? reachableFill : blindFill;
+    ctx.beginPath();
+    ctx.rect(cx - orbitRadius, cy - orbitRadius, orbitRadius * 2, orbitRadius * 2);
+    ctx.rect(plateau.x, plateau.y, plateau.width, plateau.height);
+    ctx.fill('evenodd');
     ctx.restore();
 
     // Draw perimeter arcs classified by elevation match
@@ -919,15 +923,14 @@ export class GameRenderer {
           continue;
         }
 
-        const isSameTier = occupant !== null && occupant.tier === draggedPet.tier && draggedPet.tier < MAX_PET_TIER;
-        const isSwap = occupant !== null && occupant.tier !== draggedPet.tier;
+        const action = classifyDragTargetAction(draggedPet.tier, occupant?.tier ?? null);
         let strokeColor = 'rgba(74, 222, 128, 0.65)';
         let fillColor = 'rgba(74, 222, 128, 0.14)';
 
-        if (isSameTier) {
+        if (action === 'merge') {
           strokeColor = draggedPet.tier >= 4 ? '#f472b6' : '#facc15';
           fillColor = draggedPet.tier >= 4 ? 'rgba(244, 114, 182, 0.22)' : 'rgba(250, 204, 21, 0.22)';
-        } else if (isSwap) {
+        } else if (action === 'swap') {
           strokeColor = 'rgba(56, 189, 248, 0.72)';
           fillColor = 'rgba(56, 189, 248, 0.14)';
         }
@@ -944,7 +947,7 @@ export class GameRenderer {
           );
         }
 
-        if (isHovered || isSameTier) {
+        if (isHovered || action === 'merge') {
           ctx.save();
           ctx.beginPath();
           ctx.arc(

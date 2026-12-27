@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CratePreviewKind, WeaponVisualKind } from '../config/weapons';
+import { mergeParts } from './unitModels';
 
 const goldMat = new THREE.MeshStandardMaterial({
   color: 0xfacc15,
@@ -261,6 +262,16 @@ export function buildWeaponPreviewModel(kind: WeaponVisualKind, overdriveLevel =
   const g = new THREE.Group();
   const body = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.48, 1.35), goldMat);
   g.add(body);
+  const fittings = [
+    new THREE.BoxGeometry(0.25, 0.46, 0.26).rotateX(-0.24).translate(0, -0.4, 0.28),
+    new THREE.BoxGeometry(0.21, 0.1, 0.82).translate(0, 0.27, 0.16),
+  ];
+  for (const x of [-0.35, 0.35]) {
+    for (let z = -0.48; z <= 0.2; z += 0.16) {
+      fittings.push(new THREE.BoxGeometry(0.04, 0.24, 0.07).rotateX(0.32).translate(x, 0, z));
+    }
+  }
+  g.add(new THREE.Mesh(mergeParts(fittings), darkMetalMat));
 
   if (kind === 'twin' || kind === 'rifle') {
     const barrelGeo = new THREE.CylinderGeometry(0.11, 0.11, 1.3, 10);
@@ -514,4 +525,24 @@ export function buildCratePreviewModel(
   const weaponGroup = buildWeaponPreviewModel(kind, effectiveOd);
   weaponGroup.scale.setScalar(0.76);
   return weaponGroup;
+}
+
+const previewCache = new Map<string, THREE.Group>();
+
+export function getCachedCratePreviewModel(
+  kind: CratePreviewKind,
+  overdriveLevel = 0,
+  variant?: 'blast' | 'pierce',
+): THREE.Group {
+  const key = `${kind}:${overdriveLevel}:${variant ?? ''}`;
+  let proto = previewCache.get(key);
+  if (!proto) {
+    proto = buildCratePreviewModel(kind, overdriveLevel, variant);
+    previewCache.set(key, proto);
+  }
+  return proto.clone(true);
+}
+
+export function getCratePreviewCacheSize(): number {
+  return previewCache.size;
 }
