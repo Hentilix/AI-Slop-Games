@@ -20,6 +20,9 @@
 | 01 | `games/01-three-lane-defense/` | 三栏守关（Three-Lane Defense） | `@mobcontrolgame` 广告视频（三栏增援/守怪/倍增门/二选一破箱） | 可玩 M3（含倍增门双模式与全量抛光） | [直达](https://hentilix.pages.dev/games/01-three-lane-defense/) |
 | 02 | `games/02-spin-critter-defense/` | 旋刃宠防线（Spin Critter Defense） | 旋转宠物塔防广告（手绘分叉双路高低差/打蛋孵化/4阶符文强化/浮空跨层进化/萨满与复活精英） | 可玩（Canvas 2D·3大20波全手绘关卡·专属Boss·星级存档） | [直达](https://hentilix.pages.dev/games/02-spin-critter-defense/) |
 | 03 | `games/03-pixel-ant-swarm/` | 蚁潮像素画（Pixel Ant Swarm） | 《Food Hunt》Level 15 广告视频（逆时针巡逻啃块、直线归穴、连体双盒绑定占槽、空槽分散时自动左紧缩） | 可玩（Canvas 2D·5关·1x/2x 倍速·扩容/重排/彩虹工蚁·星级存档） | [直达](https://hentilix.pages.dev/games/03-pixel-ant-swarm/) |
+| 04 | `games/04-bag-fight/` | 背包合成守城（Bag Fight） | X Backpack Brawl / Bag Fight 广告（6×5扩容背包/多格武器二合一/星标相邻联动/10波自动战斗） | 可玩（Canvas 2D·9种装备4阶进化·10波双Boss） | [直达](https://hentilix.pages.dev/games/04-bag-fight/) |
+| 05 | `games/05-tower-math/` | 爬塔算术战力（Tower Math） | X Hero Wars 爬塔算术广告（战力吞噬滚雪球/+−×÷与圣剑护盾/撤销与求解器提示） | 可玩（Canvas 2D·8关战役+求解器保底无尽模式） | [直达](https://hentilix.pages.dev/games/05-tower-math/) |
+| 06 | `games/06-dungeon-pin-pull/` | 地牢拉针解谜（Dungeon Pin Pull） | X Evony / Hero Wars 地牢拉针广告（2D流体岩浆水流凝黑曜石/滚石砸哥布林/金币收集） | 可玩（Canvas 2D·纯TS 2D物理·8关连锁机关） | [直达](https://hentilix.pages.dev/games/06-dungeon-pin-pull/) |
 
 ## 快速启动 Game #01
 

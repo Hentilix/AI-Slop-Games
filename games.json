@@ -40,6 +40,45 @@
       "controls": "点击队首或按 1–4 派盒 · Space 切换 1x/2x 倍速 · R 重开 · M 静音",
       "source": "玩法灵感来自《Food Hunt》Level 15 广告视频（ad_pixel_flow.mp4）",
       "repo": "https://github.com/Hentilix/AI-Slop-Games/tree/main/games/03-pixel-ant-swarm"
+    },
+    {
+      "id": "04-bag-fight",
+      "number": "04",
+      "title": "背包合成守城",
+      "subtitle": "Bag Fight",
+      "status": "可玩 · 10波",
+      "updated": "2026.12",
+      "stack": "Canvas 2D · TypeScript · Web Audio",
+      "description": "源自 X 信息流 Bag Fight / Backpack Brawl 广告！6×5 可扩容木质网格背包，拖拽拼接 9 种多格武器与圣物、同阶二合一进化至 4 阶，利用星标相邻联动堆叠攻速/攻击/护盾，自动迎战 10 波怪潮与双 Boss。",
+      "controls": "拖拽摆放/二合一合成 · R 旋转 · Space 切换 2x 倍速 · M 静音",
+      "source": "灵感源自 X 信息流 Backpack Brawl / Bag Fight 广告，去除广告与体力墙",
+      "repo": "https://github.com/Hentilix/AI-Slop-Games/tree/main/games/04-bag-fight"
+    },
+    {
+      "id": "05-tower-math",
+      "number": "05",
+      "title": "爬塔算术战力",
+      "subtitle": "Tower Math",
+      "status": "可玩 · 8关+无尽",
+      "updated": "2026.12",
+      "stack": "Canvas 2D · TypeScript · Web Audio",
+      "description": "源自 Hero Wars 经典算术爬塔广告！拖拽或点选攻打低战力楼层吸收敌人战力，巧吃 +N、×2/×3、圣剑与护盾，避开减益陷阱一路从个位数滚雪球至上万战力秒杀巨龙 Boss；含 8 关战役、内置求解器提示与保底可解的无尽模式。",
+      "controls": "拖拽英雄或点击房间出击 · Z 撤销一步 · H 提示 · R 重开",
+      "source": "灵感源自 X 信息流 Hero Wars 算术爬塔广告，去除虚假宣传与强制战败",
+      "repo": "https://github.com/Hentilix/AI-Slop-Games/tree/main/games/05-tower-math"
+    },
+    {
+      "id": "06-dungeon-pin-pull",
+      "number": "06",
+      "title": "地牢拉针解谜",
+      "subtitle": "Dungeon Pin Pull",
+      "status": "可玩 · 8关",
+      "updated": "2026.12",
+      "stack": "Canvas 2D · 2D Physics · TypeScript · Web Audio",
+      "description": "源自 Evony / Hero Wars 经典地牢拉针广告！纯 TS 固定步长 2D 物理粒子与刚体模拟：点击或沿轴拉出金色插销，触发岩浆遇水凝结黑曜石、炽热岩浆/滚动落石消灭哥布林、安全收集宝藏金币等连锁机关，挑战 8 大递进地牢谜题。",
+      "controls": "点击或沿轴拖拽金色插销拉出 · H 提示 · R 重开 · M 静音",
+      "source": "灵感源自 X 信息流 Evony / Hero Wars 地牢拉针广告，真实 2D 物理可玩版",
+      "repo": "https://github.com/Hentilix/AI-Slop-Games/tree/main/games/06-dungeon-pin-pull"
     }
   ]
 }
