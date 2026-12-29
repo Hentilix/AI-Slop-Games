@@ -27,6 +27,19 @@
       "controls": "点选宠物查看/强化 · 拖拽换位或合成 · 点击释放四技能 · P 暂停",
       "source": "灵感源自信息流旋转宠物塔防广告，去除虚假宣传与强制战败",
       "repo": "https://github.com/Hentilix/AI-Slop-Games/tree/main/games/02-spin-critter-defense"
+    },
+    {
+      "id": "03-pixel-ant-swarm",
+      "number": "03",
+      "title": "蚁潮像素画",
+      "subtitle": "Pixel Ant Swarm",
+      "status": "可玩 · 5关",
+      "updated": "2026.12",
+      "stack": "Canvas 2D · TypeScript · Web Audio",
+      "description": "从 4 列队首把蚁盒派入 5 个部署槽。蚂蚁沿画板逆时针巡逻，拐入啃下同色像素，再直线搬回蚁穴。连体双盒绑定占槽，两盒派完才一起释放，空槽分散时自动左紧缩。含 5 关、1x/2x 倍速、扩容、队列重排和彩虹工蚁。",
+      "controls": "点击队首或按 1–4 派盒 · Space 切换 1x/2x 倍速 · R 重开 · M 静音",
+      "source": "玩法灵感来自《Food Hunt》Level 15 广告视频（ad_pixel_flow.mp4）",
+      "repo": "https://github.com/Hentilix/AI-Slop-Games/tree/main/games/03-pixel-ant-swarm"
     }
   ]
 }

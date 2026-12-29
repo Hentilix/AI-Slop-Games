@@ -19,6 +19,7 @@
 |---|---|---|---|---|---|
 | 01 | `games/01-three-lane-defense/` | 三栏守关（Three-Lane Defense） | `@mobcontrolgame` 广告视频（三栏增援/守怪/倍增门/二选一破箱） | 可玩 M3（含倍增门双模式与全量抛光） | [直达](https://hentilix.pages.dev/games/01-three-lane-defense/) |
 | 02 | `games/02-spin-critter-defense/` | 旋刃宠防线（Spin Critter Defense） | 旋转宠物塔防广告（手绘分叉双路高低差/打蛋孵化/4阶符文强化/浮空跨层进化/萨满与复活精英） | 可玩（Canvas 2D·3大20波全手绘关卡·专属Boss·星级存档） | [直达](https://hentilix.pages.dev/games/02-spin-critter-defense/) |
+| 03 | `games/03-pixel-ant-swarm/` | 蚁潮像素画（Pixel Ant Swarm） | 《Food Hunt》Level 15 广告视频（逆时针巡逻啃块、直线归穴、连体双盒绑定占槽、空槽分散时自动左紧缩） | 可玩（Canvas 2D·5关·1x/2x 倍速·扩容/重排/彩虹工蚁·星级存档） | [直达](https://hentilix.pages.dev/games/03-pixel-ant-swarm/) |
 
 ## 快速启动 Game #01
 
